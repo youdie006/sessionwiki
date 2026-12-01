@@ -6,10 +6,12 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+## [0.34.27] - 2026-12-01
+
 ### Changed
 
 - A running `sessionwiki mcp` server picks up an upgraded binary without a
-  restart (macOS and Linux). An MCP client keeps its server for the whole
+  restart (macOS and Linux; #147). An MCP client keeps its server for the whole
   agent session, so after an upgrade every session started earlier kept
   answering, and kept syncing, with the old build until someone restarted the
   server by hand. Before answering each request, the server now checks the
