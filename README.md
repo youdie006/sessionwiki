@@ -126,6 +126,10 @@ read-only and 100% local (stdio, no sockets):
 claude mcp add sessionwiki -- sessionwiki mcp
 ```
 
+On macOS and Linux a running server switches to an upgraded `sessionwiki`
+binary on its next request, without the client reconnecting; set
+`SESSIONWIKI_MCP_NO_RELOAD=1` to turn that off.
+
 For Cursor, add to `~/.cursor/mcp.json`:
 
 ```json
