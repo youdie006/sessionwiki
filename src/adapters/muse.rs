@@ -936,15 +936,13 @@ mod tests {
         assert_eq!(store.files, found.files);
         assert_eq!(store.keys.len(), 1);
         assert_eq!(store.keys[0].0, path.to_string_lossy());
-        let modified = path
-            .metadata()
-            .unwrap()
-            .modified()
-            .unwrap()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as i64;
-        assert_eq!(store.keys[0].1, modified);
+        let modified: DateTime<Utc> = path.metadata().unwrap().modified().unwrap().into();
+        assert_eq!(adapter.modified_at(&store.keys[0].0), Some(modified));
+        assert_eq!(
+            adapter.store().unwrap().keys,
+            store.keys,
+            "unchanged files have stable tokens"
+        );
         let parsed = adapter.parse_key(&store.keys[0].0).unwrap();
         assert_eq!(parsed.id, crate::util::short_id(&store.keys[0].0));
         assert_eq!(parsed.path, path);
@@ -1007,14 +1005,16 @@ mod tests {
             before.keys[0].0, after.keys[0].0,
             "the file key stays stable"
         );
-        assert_eq!(after.keys[0].1, before.keys[0].1 + 1);
-        assert_eq!(before.keys[0].1 / 1000, after.keys[0].1 / 1000);
+        assert_ne!(after.keys[0].1, before.keys[0].1);
         assert_eq!(
             adapter
                 .modified_at(&after.keys[0].0)
                 .unwrap()
                 .timestamp_millis(),
-            after.keys[0].1
+            (initial_mtime + Duration::from_millis(1))
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as i64
         );
         assert_eq!(
             path.parent()
