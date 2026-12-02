@@ -3,9 +3,12 @@
 //! no sync, no writes (the DB handle is read-only). The server owns every byte
 //! written to stdout; all logging goes to stderr.
 
+mod reload;
+
 use rusqlite::Connection;
 use serde_json::{json, Value};
-use std::io::{BufRead, Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::sync::atomic::Ordering;
 
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 const KNOWN_VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
@@ -86,7 +89,9 @@ fn initialize_result(params: &Value) -> Value {
     };
     json!({
         "protocolVersion": version,
-        "capabilities": {"tools": {}},
+        // listChanged: after an in-place reload (see `reload`) the client is
+        // told to read the tool list again, since a newer build may differ.
+        "capabilities": {"tools": {"listChanged": true}},
         "serverInfo": {"name": "sessionwiki", "version": SERVER_VERSION},
     })
 }
@@ -473,7 +478,6 @@ static FRESHENING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// seconds, which must not be on the request path. At most one runs; skipped
 /// under the test hook.
 fn spawn_background_freshen() {
-    use std::sync::atomic::Ordering;
     if std::env::var_os("SESSIONWIKI_TEST_NO_SYNC").is_some() {
         return;
     }
@@ -826,16 +830,48 @@ fn tool_brief(conn: &mut Option<Connection>, args: &Value) -> Value {
 }
 
 /// The blocking stdio serve loop. Owns every byte written to stdout; EOF on
-/// stdin exits cleanly.
+/// stdin exits cleanly. On unix it re-executes itself in place when its binary
+/// is replaced (see `reload`).
 pub fn serve() {
-    let stdin = std::io::stdin();
-    let mut reader = std::io::BufReader::new(stdin.lock());
+    let pending = reload::take_pending();
+    let reloader = reload::Reloader::from_env();
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     let mut conn: Option<Connection> = None;
+    if let Some(line) = pending {
+        // A previous build in this same process read this request, found its
+        // binary replaced and re-executed into this one. The client's tool
+        // list came from that build.
+        let notice = json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"});
+        if write_line(&mut out, &notice.to_string()).is_err() {
+            return;
+        }
+        if let Some(reply) = handle_line(&mut conn, &line) {
+            if write_line(&mut out, &reply).is_err() {
+                return;
+            }
+        }
+    }
+    match reloader.as_ref().and_then(|_| reload::input()) {
+        Some(input) => serve_lines(&mut BufReader::new(input), &mut out, &mut conn, reloader),
+        None => serve_lines(
+            &mut BufReader::new(std::io::stdin().lock()),
+            &mut out,
+            &mut conn,
+            None,
+        ),
+    }
+}
+
+fn serve_lines<R: Read, W: Write>(
+    reader: &mut BufReader<R>,
+    out: &mut W,
+    conn: &mut Option<Connection>,
+    mut reloader: Option<reload::Reloader>,
+) {
     loop {
         let mut buf = Vec::new();
-        let n = match (&mut reader)
+        let n = match (&mut *reader)
             .take(MAX_LINE_BYTES)
             .read_until(b'\n', &mut buf)
         {
@@ -850,14 +886,21 @@ pub fn serve() {
             let mut discard = Vec::new();
             let _ = reader.read_until(b'\n', &mut discard);
             let msg = err_response(Value::Null, -32700, "message too large");
-            if write_line(&mut out, &msg).is_err() {
+            if write_line(out, &msg).is_err() {
                 break;
             }
             continue;
         }
+        // Reload only when idle: no byte read ahead of this line (it would be
+        // lost with this process image) and no background sync writing the index.
+        if let Some(reloader) = reloader.as_mut() {
+            if has_newline && reader.buffer().is_empty() && !FRESHENING.load(Ordering::SeqCst) {
+                reloader.reload_if_changed(&buf);
+            }
+        }
         let line = String::from_utf8_lossy(&buf);
-        if let Some(reply) = handle_line(&mut conn, &line) {
-            if write_line(&mut out, &reply).is_err() {
+        if let Some(reply) = handle_line(conn, &line) {
+            if write_line(out, &reply).is_err() {
                 break; // client closed stdout; stop
             }
         }

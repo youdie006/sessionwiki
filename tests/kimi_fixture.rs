@@ -159,4 +159,29 @@ fn kimi_2_3_2_capture_parses_indexes_and_answers_file_queries() {
     assert_eq!(edits[0].kind, "edit");
     assert_eq!(edits[0].snippet, "gamma");
     assert_eq!(edits[0].matched_path, SAMPLE);
+
+    // A readable main wire must not let an incomplete agents listing erase
+    // previously indexed subagent edits on the next sync.
+    let session_dir = home.join(SESSION);
+    let main = fs::read_to_string(session_dir.join("agents/main/wire.jsonl")).unwrap();
+    fs::write(session_dir.join("wire.jsonl"), &main).unwrap();
+    let sub = session_dir.join("agents/sub");
+    fs::create_dir_all(&sub).unwrap();
+    fs::write(
+        sub.join("wire.jsonl"),
+        main.replace("sample.txt", "subagent.txt"),
+    )
+    .unwrap();
+    index::sync_with(&mut conn, &adapters, None).unwrap();
+    let prior = index::files_for(&conn, &id).unwrap();
+    assert!(prior.contains(&"/work/example/subagent.txt".to_owned()));
+    fs::rename(session_dir.join("agents"), home.join("saved-agents")).unwrap();
+    fs::write(session_dir.join("agents"), "not a directory").unwrap();
+    index::sync_with(&mut conn, &adapters, None).unwrap();
+    assert_eq!(index::files_for(&conn, &id).unwrap(), prior);
+    assert!(
+        !index::search(&conn, "gamma", 10, Some("kimi-code"), None).unwrap()[0]
+            .row
+            .archived
+    );
 }

@@ -439,6 +439,11 @@ impl Adapter for KimiCode {
                 edits.extend(sub_edits);
             }
         }
+        anyhow::ensure!(
+            !listing_error,
+            "incomplete Kimi agents listing {}",
+            path.join("agents").display()
+        );
         Ok(Session {
             id: short_id(&path.to_string_lossy()),
             tool: self.name(),
@@ -449,7 +454,7 @@ impl Adapter for KimiCode {
             started,
             ended,
             title: if windowed {
-                format!("[windowed] {title}")
+                format!("[large] {title}")
             } else {
                 title
             },
@@ -1222,7 +1227,9 @@ mod tests {
         let parsed = KimiCode::in_home(tmp.path()).parse(&path);
         crate::util::TEST_WINDOW.with(|w| w.set(None));
         let session = parsed.unwrap();
-        assert!(session.title.starts_with("[windowed]"));
+        let window = crate::window::render_window_json(&session, &Default::default());
+        assert_eq!(window["large"], true);
+        assert!(!window["title"].as_str().unwrap().contains("[large]"));
         assert!(session.messages.iter().any(|m| m.text == "middle user"));
         assert!(!serde_json::to_string(&session)
             .unwrap()
@@ -1336,5 +1343,25 @@ mod tests {
                 ("/abs/c.txt", EditKind::Write, "c"),
             ]
         );
+    }
+    #[test]
+    fn incomplete_agents_listing_marks_discovery_and_rejects_partial_parse() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = fixture(
+            temp.path(),
+            "session",
+            json!({}),
+            &[prompt("Readable main wire")],
+        );
+        index(temp.path(), &[entry(&path)]);
+        fs::copy(path.join("agents/main/wire.jsonl"), path.join("wire.jsonl")).unwrap();
+        fs::remove_dir_all(path.join("agents")).unwrap();
+        // ENOTDIR exercises the read_dir failure path even when tests run as
+        // root, where chmod(000) would still allow the listing.
+        fs::write(path.join("agents"), "not a directory").unwrap();
+        let adapter = KimiCode::in_home(temp.path());
+        assert!(adapter.store().unwrap().had_error);
+        let error = adapter.parse(&path).unwrap_err();
+        assert!(error.to_string().contains("incomplete Kimi agents listing"));
     }
 }
