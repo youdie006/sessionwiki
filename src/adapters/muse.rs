@@ -149,17 +149,24 @@ impl Adapter for Muse {
         } = self.discover();
         let mut keys = Vec::with_capacity(files.len());
         for file in &files {
-            let Some(modified) =
-                ok_or_flag(file.metadata().and_then(|m| m.modified()), &mut had_error)
-            else {
+            let Some((modified, len)) = ok_or_flag(
+                file.metadata().and_then(|m| Ok((m.modified()?, m.len()))),
+                &mut had_error,
+            ) else {
                 continue;
             };
-            // Keys match Mj's former adapter; tokens use milliseconds as
-            // required by Store's scan reporting, catching subsecond updates.
-            let token = modified
+            // Persist a stable fingerprint; modified_at supplies actual dates
+            // for reporting and bounded sync independently of this opaque token.
+            let nanos = modified
                 .duration_since(std::time::UNIX_EPOCH)
-                .map(|age| age.as_millis().min(i64::MAX as u128) as i64)
-                .unwrap_or_default();
+                .unwrap_or_default()
+                .as_nanos();
+            let mut hash = 0xcbf29ce484222325u64;
+            for byte in nanos.to_le_bytes().into_iter().chain(len.to_le_bytes()) {
+                hash ^= u64::from(byte);
+                hash = hash.wrapping_mul(0x100000001b3);
+            }
+            let token = (hash & i64::MAX as u64) as i64;
             keys.push((file.to_string_lossy().into_owned(), token));
         }
         Some(Store {
@@ -211,11 +218,7 @@ impl Adapter for Muse {
         let title = projection
             .title
             .unwrap_or_else(|| title_from_messages(&projection.messages));
-        let (touched, edits) = applied_writes(
-            projection.writes,
-            &projection.failed,
-            projection.cwd.as_deref(),
-        );
+        let (touched, edits) = applied_writes(projection.writes, &projection.failed);
         Ok(Session {
             id: crate::util::short_id(&path.to_string_lossy()),
             tool: "muse",
@@ -223,7 +226,11 @@ impl Adapter for Muse {
             project: projection.cwd.unwrap_or_default(),
             started: projection.started,
             ended: projection.ended,
-            title,
+            title: if windowed {
+                format!("[large] {title}")
+            } else {
+                title
+            },
             subagent: false,
             messages: projection.messages,
             touched: dedup_paths(touched),
@@ -513,7 +520,13 @@ impl Projection {
             args = serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned()));
         }
         redact_json_strings(&mut args);
-        if let Some(write) = Write::new(name, id.and_then(Value::as_str), &args, ts) {
+        if let Some(write) = Write::new(
+            name,
+            id.and_then(Value::as_str),
+            &args,
+            ts,
+            self.cwd.clone(),
+        ) {
             self.writes.push(write);
         }
         if self.provenance_only {
@@ -622,13 +635,20 @@ fn redact_json_strings(value: &mut Value) {
 /// A write-tool call: the files it names and, when it names one file, the
 /// edit evidence. Paths in the log are relative to the session's workspace.
 struct Write {
+    cwd: Option<String>,
     call_id: Option<String>,
     paths: Vec<String>,
     edit: Option<EditEvent>,
 }
 
 impl Write {
-    fn new(name: &str, id: Option<&str>, args: &Value, ts: Option<DateTime<Utc>>) -> Option<Self> {
+    fn new(
+        name: &str,
+        id: Option<&str>,
+        args: &Value,
+        ts: Option<DateTime<Utc>>,
+        cwd: Option<String>,
+    ) -> Option<Self> {
         let lower = name.to_ascii_lowercase();
         if lower.contains("read")
             || ![
@@ -656,6 +676,7 @@ impl Write {
             )
         } else {
             return Some(Self {
+                cwd,
                 call_id: id.map(str::to_owned),
                 paths,
                 edit: None,
@@ -678,6 +699,7 @@ impl Write {
                 }
             });
         Some(Self {
+            cwd,
             call_id: id.map(str::to_owned),
             paths,
             edit,
@@ -688,17 +710,14 @@ impl Write {
 /// The writes that took effect, with relative paths resolved against the
 /// session's workspace. A call whose result never arrived is kept: nothing
 /// says it did not run.
-fn applied_writes(
-    writes: Vec<Write>,
-    failed: &HashSet<String>,
-    cwd: Option<&str>,
-) -> (Vec<String>, Vec<EditEvent>) {
+fn applied_writes(writes: Vec<Write>, failed: &HashSet<String>) -> (Vec<String>, Vec<EditEvent>) {
     let mut touched = Vec::new();
     let mut edits = Vec::new();
     for write in writes {
         if write.call_id.as_ref().is_some_and(|id| failed.contains(id)) {
             continue;
         }
+        let cwd = write.cwd.as_deref();
         for path in &write.paths {
             touched.extend(resolve_path(path, cwd));
         }
@@ -1334,8 +1353,12 @@ mod tests {
         crate::util::TEST_WINDOW.with(|window| window.set(Some((1024, 1024, 1024))));
         let parsed = Muse::default().parse(&path);
         crate::util::TEST_WINDOW.with(|window| window.set(None));
+        let parsed = parsed.unwrap();
+        let window = crate::window::render_window_json(&parsed, &Default::default());
+        assert_eq!(window["large"], true);
+        assert!(!window["title"].as_str().unwrap().contains("[large]"));
         assert_eq!(
-            texts(&parsed.unwrap(), Role::User),
+            texts(&parsed, Role::User),
             ["first prompt", "latest prompt"]
         );
     }
@@ -1505,5 +1528,51 @@ mod tests {
             "the head's retained call is not duplicated by the provenance pass"
         );
         assert_eq!(calls[0].id.as_deref(), Some("retained-call"));
+    }
+    #[test]
+    fn edits_keep_the_workspace_active_at_each_call_in_full_and_windowed_logs() {
+        let directory = tempfile::tempdir().unwrap();
+        let records = vec![
+            intent(1, "first", "first prompt"),
+            run(2, json!({"kind":"padding", "text":"x".repeat(5000)})),
+            record(
+                3,
+                "runtime.session.metadata",
+                json!({"record":{"workspace_root":"/first"}}),
+            ),
+            run(
+                4,
+                json!({"kind":"assistant_tool_calls_committed", "tool_calls":[{"call_id":"first", "name":"edit_file", "args":{"path":"same.rs", "replace":"a"}}]}),
+            ),
+            record(
+                5,
+                "runtime.session.metadata",
+                json!({"record":{"workspace_root":"/second"}}),
+            ),
+            run(
+                6,
+                json!({"kind":"assistant_tool_calls_committed", "tool_calls":[{"call_id":"second", "name":"edit_file", "args":{"path":"same.rs", "replace":"b"}}]}),
+            ),
+            run(7, json!({"kind":"padding", "text":"x".repeat(5000)})),
+            intent(8, "last", "latest prompt"),
+        ];
+        let path = write(directory.path(), "session-1/session.jsonl", &records);
+        let full = Muse::default().parse(&path).unwrap();
+        crate::util::TEST_WINDOW.with(|w| w.set(Some((1024, 1024, 1024))));
+        let parsed = Muse::default().parse(&path);
+        crate::util::TEST_WINDOW.with(|w| w.set(None));
+        let windowed = parsed.unwrap();
+        for session in [&full, &windowed] {
+            assert_eq!(session.project, "/second");
+            assert_eq!(session.touched, ["/first/same.rs", "/second/same.rs"]);
+            assert_eq!(
+                session
+                    .edits
+                    .iter()
+                    .map(|e| e.path.as_str())
+                    .collect::<Vec<_>>(),
+                ["/first/same.rs", "/second/same.rs"]
+            );
+        }
     }
 }

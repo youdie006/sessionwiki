@@ -71,3 +71,58 @@ fn muse_bounds_initial_sync_by_date_and_reports_real_time_spans() {
         "full sync still indexes old histories"
     );
 }
+
+#[test]
+fn muse_reindexes_same_millisecond_appends_even_with_unchanged_mtime() {
+    use std::io::Write;
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("sessions");
+    let path = root.join("2026/11/10/s/session.jsonl");
+    let intent = |id: &str, text: &str| {
+        json!({
+            "schema_version":1,"id":id,"stream":{"kind":"session","id":"s"},
+            "sequence":1,"recorded_at":1_700_000_000_000_000i64,
+            "payload_type":"runtime.user_intent.accepted","payload_schema_version":1,
+            "payload":{"intent_id":id,"text":text}
+        })
+    };
+    write(&path, intent("first", "original prompt"));
+    let set_time = |nanos| {
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(
+                std::time::UNIX_EPOCH + std::time::Duration::new(CUTOFF as u64, nanos),
+            ))
+            .unwrap()
+    };
+    set_time(123_000_000);
+    let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(Muse::in_sessions_root(&root))];
+    let mut conn = Connection::open_in_memory().unwrap();
+    create_cache_schema(&conn).unwrap();
+    sync_with(&mut conn, &adapters, None).unwrap();
+    for (i, nanos) in [123_900_000, 123_900_000].into_iter().enumerate() {
+        let text = format!("unique appended prompt {i}");
+        writeln!(
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap(),
+            "{}",
+            intent(&format!("append-{i}"), &text)
+        )
+        .unwrap();
+        set_time(nanos);
+        sync_with(&mut conn, &adapters, None).unwrap();
+        let count: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM messages WHERE text=?1",
+                [&text],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            count, 1,
+            "append must be searchable even with the same timestamp"
+        );
+    }
+}
