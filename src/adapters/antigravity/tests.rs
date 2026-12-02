@@ -551,3 +551,63 @@ fn cancelled_results_are_errors_without_edit_provenance() {
         }
     }
 }
+
+#[test]
+fn nonterminal_results_do_not_finish_or_consume_pending_calls() {
+    let h = tempfile::tempdir().unwrap();
+    for step_type in ["GENERIC", "CODE_ACTION"] {
+        for status in ["RUNNING", "PENDING", "QUEUED"] {
+            let data = edit_log(status).replace("GENERIC", step_type);
+            let p = transcript(h.path(), "antigravity-cli", "s", "transcript.jsonl", &data);
+            let mut s = parse_transcript(&p, "s").unwrap();
+            crate::tool_summary::fold_tool_parts(&mut s);
+            assert!(s.messages.last().unwrap().text.ends_with(" ⇒ pending"));
+            assert!(s.edits.is_empty());
+            let completed = format!(
+                "{data}{}\n",
+                json!({"step_index":3,"type":step_type,"status":"DONE","content":"Final output"})
+            );
+            std::fs::write(&p, completed).unwrap();
+            let mut s = parse_transcript(&p, "s").unwrap();
+            assert_eq!(s.edits.len(), 1);
+            crate::tool_summary::fold_tool_parts(&mut s);
+            assert!(s.messages.last().unwrap().text.contains(" ⇒ ok"));
+            assert_eq!(s.messages.len(), 2);
+        }
+    }
+}
+
+#[test]
+fn windowed_duplicate_indices_never_link_to_a_different_occurrence() {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            crate::util::TEST_WINDOW.with(|w| w.set(None));
+        }
+    }
+    let h = tempfile::tempdir().unwrap();
+    for duplicate_planners in [false, true] {
+        let steps = [
+            json!({"step_index":0,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"view_file","args":{}}]}),
+            json!({"step_index":if duplicate_planners {0} else {1},"type":"PLANNER_RESPONSE","tool_calls":[{"name":"view_file","args":{}}]}),
+            json!({"step_index":2,"type":"VIEW_FILE","status":"DONE","content":"first output"}),
+            json!({"step_index":3,"type":"CHECKPOINT","content":"x".repeat(8000)}),
+            json!({"step_index":if duplicate_planners {4} else {2},"type":"VIEW_FILE","status":"DONE","content":"second output"}),
+        ];
+        let data = steps
+            .iter()
+            .map(|v| v.to_string() + "\n")
+            .collect::<String>();
+        let p = transcript(h.path(), "antigravity-cli", "s", "transcript.jsonl", &data);
+        crate::util::TEST_WINDOW.with(|w| w.set(Some((400, 1, 150))));
+        let _reset = Reset;
+        let mut s = parse_transcript(&p, "s").unwrap();
+        assert_eq!(
+            s.messages.len(),
+            2,
+            "only the two retained calls are safe to link"
+        );
+        crate::tool_summary::fold_tool_parts(&mut s);
+        assert!(s.messages.iter().all(|m| m.text.ends_with(" ⇒ pending")));
+    }
+}

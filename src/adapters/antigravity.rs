@@ -572,6 +572,15 @@ fn is_tool_result_step(v: &Value) -> bool {
         || v.get("is_error").and_then(Value::as_bool).is_some()
         || v.get("content").and_then(Value::as_str).is_some()
 }
+// Older transcripts can omit status; an explicit nonterminal status must not
+// finish a pending call or consume its place in the family queue.
+fn is_terminal_tool_result(v: &Value) -> bool {
+    is_tool_result_step(v)
+        && matches!(
+            v.get("status").and_then(Value::as_str),
+            None | Some("DONE" | "ERROR" | "FAILED" | "CANCELLED" | "CANCELED")
+        )
+}
 // Native indices identify normal steps. Occurrence suffixes also distinguish
 // duplicate indices; unindexed steps use their original parsed-line slot.
 fn step_key(v: &Value, slot: usize, occurrences: &mut HashMap<u64, usize>) -> String {
@@ -756,11 +765,6 @@ fn parse_transcript(path: &Path, key: &str) -> Result<Session> {
         })
         .collect();
     order_steps(&mut retained);
-    let wanted: HashSet<String> = retained
-        .iter()
-        .filter(|v| is_tool_result_step(v))
-        .filter_map(|v| v.get("_sessionwiki_step_key")?.as_str().map(str::to_owned))
-        .collect();
     let mut links: HashMap<String, String> = HashMap::new();
     let mut pending = VecDeque::<Pending>::new();
     let mut edits = Vec::new();
@@ -815,7 +819,7 @@ fn parse_transcript(path: &Path, key: &str) -> Result<Session> {
                     .collect();
                 CompactStepKind::Planner(calls)
             }
-            _ if is_tool_result_step(&v) => CompactStepKind::Result(
+            _ if is_terminal_tool_result(&v) => CompactStepKind::Result(
                 v.get("status").and_then(Value::as_str) == Some("DONE")
                     && !v.get("is_error").and_then(Value::as_bool).unwrap_or(false),
                 result_family(kind(&v)),
@@ -830,6 +834,22 @@ fn parse_transcript(path: &Path, key: &str) -> Result<Session> {
             kind,
         });
     })?;
+    if windowed {
+        // Recounting retained rows cannot recover full-stream occurrences when
+        // an earlier duplicate fell outside the window. Quarantine all repeated
+        // indices, including planner IDs, so neither side can acquire a false link.
+        for v in &mut retained {
+            if record_id(v).is_some_and(|id| occurrences.get(&id).is_some_and(|n| *n > 1)) {
+                let key = v["_sessionwiki_step_key"].as_str().unwrap();
+                v["_sessionwiki_step_key"] = json!(format!("window:ambiguous:{key}"));
+            }
+        }
+    }
+    let wanted: HashSet<String> = retained
+        .iter()
+        .filter(|v| is_tool_result_step(v))
+        .filter_map(|v| v.get("_sessionwiki_step_key")?.as_str().map(str::to_owned))
+        .collect();
     // Keep unindexed entries in their original slots, as in the message pass.
     let mut indexed: Vec<_> = all
         .iter_mut()
@@ -937,7 +957,7 @@ fn parse_transcript(path: &Path, key: &str) -> Result<Session> {
                     }
                 }
             }
-            _ if is_tool_result_step(v) => {
+            _ if is_terminal_tool_result(v) => {
                 let step_key = v["_sessionwiki_step_key"].as_str().unwrap();
                 let call_id = links.get(step_key).cloned();
                 // A window may have dropped the corresponding call. Do not
