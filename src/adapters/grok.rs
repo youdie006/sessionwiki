@@ -277,7 +277,7 @@ impl Adapter for GrokBuild {
             started: started.or(modified),
             ended: ended.or(modified),
             title: if windowed {
-                format!("[windowed] {title}")
+                format!("[large] {title}")
             } else {
                 title
             },
@@ -826,7 +826,9 @@ mod tests {
         let parsed = GrokBuild::in_home(tmp.path()).parse(&path);
         crate::util::TEST_WINDOW.with(|w| w.set(None));
         let session = parsed.unwrap();
-        assert!(session.title.starts_with("[windowed]"));
+        let window = crate::window::render_window_json(&session, &Default::default());
+        assert_eq!(window["large"], true);
+        assert!(!window["title"].as_str().unwrap().contains("[large]"));
         assert_eq!(
             session
                 .messages

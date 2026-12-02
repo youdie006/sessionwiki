@@ -112,6 +112,10 @@ Claude Code에 프로젝트의 장기 기억을 더합니다: SessionStart 훅�
 claude mcp add sessionwiki -- sessionwiki mcp
 ```
 
+macOS와 Linux에서는 실행 중인 서버가 다음 요청 때 업그레이드된 `sessionwiki`
+바이너리로 바뀌며, 클라이언트가 다시 연결할 필요가 없습니다. 끄려면
+`SESSIONWIKI_MCP_NO_RELOAD=1`을 설정하세요.
+
 Cursor는 `~/.cursor/mcp.json`에 추가:
 
 ```json
