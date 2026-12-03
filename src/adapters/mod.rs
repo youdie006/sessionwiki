@@ -1,4 +1,5 @@
 mod aider;
+mod antigravity;
 mod claude_code;
 mod cline;
 mod codex;
@@ -6,16 +7,19 @@ mod continue_dev;
 mod gajae;
 mod gemini;
 mod gptme;
+mod grok;
 pub mod harness;
 mod muse;
 mod opencode;
 mod prodex;
+pub use antigravity::Antigravity;
 pub use claude_code::ClaudeCode;
 pub(crate) use codex::is_subagent_meta as codex_is_subagent_meta;
 #[cfg(test)]
 pub(crate) use codex::THREAD_SCANS;
 pub use codex::{Codex, CodexHistory};
 pub(crate) use gemini::project_root as gemini_project_root;
+pub use grok::GrokBuild;
 pub use muse::Muse;
 pub use prodex::thread_url_for_task as prodex_thread_url;
 
@@ -81,6 +85,18 @@ pub(crate) fn ok_or_flag<T, E>(r: std::result::Result<T, E>, had_error: &mut boo
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UnavailableMetadata {
+    pub title: bool,
+    pub project: bool,
+    pub subagent: bool,
+}
+impl UnavailableMetadata {
+    pub fn any(self) -> bool {
+        self.title || self.project || self.subagent
+    }
+}
+
 pub trait Adapter {
     fn name(&self) -> &'static str;
     /// Store root, e.g. ~/.claude/projects. May not exist on this machine.
@@ -102,9 +118,20 @@ pub trait Adapter {
     fn parse_key(&self, _key: &str) -> Result<Session> {
         anyhow::bail!("this adapter is not a shared store")
     }
+    /// Fields whose stored values should survive temporarily unavailable metadata.
+    fn unavailable_metadata(&self, _key: &str) -> UnavailableMetadata {
+        UnavailableMetadata::default()
+    }
+    /// Most recent timestamp relevant to bounded-sync eligibility. Shared metadata
+    /// freshness may be included for already-indexed keys without backfilling old
+    /// unindexed conversations. Defaults to real per-key activity.
+    fn sync_activity_at(&self, key: &str, already_indexed: bool) -> Option<DateTime<Utc>> {
+        let _ = already_indexed;
+        self.modified_at(key)
+    }
     /// Actual last activity time for a shared-store key, independent of its
-    /// opaque change-token. Bounded sync compares this time to its cutoff and
-    /// `scan` uses it for the store's time span. Keep this metadata-only; it
+    /// opaque change-token. The default bounded-sync hook and
+    /// `scan` use it for the store's time span. Keep this metadata-only; it
     /// must not parse the conversation. `None` preserves the legacy token
     /// interpretation for adapters whose tokens already encode timestamps.
     fn modified_at(&self, _key: &str) -> Option<chrono::DateTime<chrono::Utc>> {
@@ -158,6 +185,8 @@ pub fn all() -> Vec<Box<dyn Adapter>> {
         Box::new(Codex::archived()),
         Box::new(CodexHistory::default()),
         Box::new(gemini::Gemini),
+        Box::new(Antigravity::ide()),
+        Box::new(Antigravity::cli()),
         Box::new(opencode::OpenCode::default()),
         Box::new(Muse::default()),
         Box::new(cline::Cline),
@@ -168,6 +197,7 @@ pub fn all() -> Vec<Box<dyn Adapter>> {
         Box::new(gptme::Gptme),
         Box::new(aider::Aider::default()),
         Box::new(prodex::Prodex),
+        Box::new(GrokBuild::default()),
     ]
 }
 

@@ -364,13 +364,14 @@ one feature that touches an LLM is `summarize`, and it does so by running a CLI
 | Claude Code | `~/.claude/projects/**/*.jsonl` (incl. nested subagent transcripts) | supported |
 | Codex CLI | `~/.codex/sessions/**/rollout-*.jsonl[.zst]`, `~/.codex/archived_sessions/`, `~/.codex/thread_history_*.sqlite` | supported |
 | Gemini CLI | `~/.gemini/tmp/*/chats/*.json[l]` | supported &mdash; Google retired Gemini CLI for personal accounts on 2026-06-18 in favour of Antigravity CLI; the chats it left on disk are still indexed |
-| Antigravity CLI and IDE | `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl`, `~/.gemini/antigravity/brain/` | in review ([#83](https://github.com/youdie006/sessionwiki/pull/83)) |
+| Antigravity CLI and IDE | `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl`, `~/.gemini/antigravity/brain/` | supported (native JSONL transcripts for both stores) |
 | OpenCode | `~/.local/share/opencode/opencode.db` (SQLite v1/v2; also the legacy `storage/**` JSON) | supported |
 | Muse Code | `$XDG_DATA_HOME/muse/sessions/YYYY/MM/DD/<id>/session.jsonl` (default `~/.local/share`, on every OS) | supported |
 | Cline, Roo Code, Kilo Code | VS Code `globalStorage/<ext>/tasks/<id>/` (one parser, three tools) | supported |
 | gajae-code (& Pi) | `~/.gjc/agent/sessions/**/*.jsonl` | supported |
 | Continue | `~/.continue/sessions/*.json` | supported |
 | gptme | `~/.local/share/gptme/logs/<session>/conversation.jsonl` | supported |
+| Grok Build | `~/.grok/sessions/<encoded cwd>/<session>/chat_history.jsonl` (`$GROK_HOME` overrides `~/.grok`) | supported |
 | prodex (ChatGPT Pro consults) | per-repo `.bridge/tasks|results` via the `~/.local/share/prodex/bridges.json` registry (prodex >=0.11.0); `resume` opens the ChatGPT thread | supported |
 | aider | per-repo `.aider.chat.history.md` (markdown), found by a bounded walk of home; on macOS the walk skips Pictures, Movies, Music and the Trash (no code there, and each would raise a permission prompt) - set `SESSIONWIKI_AIDER_ROOTS` to search somewhere specific | supported |
 | Cursor, Zed, ... | | planned &mdash; PRs welcome |
