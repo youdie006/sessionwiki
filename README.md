@@ -408,7 +408,7 @@ across tools.
 
 Honest tradeoff: a dedicated single-tool viewer will have more tool-specific
 polish than sessionwiki's adapter for that one tool. The bet is the cross-tool
-spine plus code provenance, over [twelve tools today](#supported-tools) and
+spine plus code provenance, over [sixteen tools today](#supported-tools) and
 growing &mdash; adapters are the #1 thing [PRs](#adding-an-adapter) help with.
 
 ## Adding an adapter
