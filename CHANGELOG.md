@@ -12,12 +12,21 @@ semantic versioning once it reaches 1.0.
   Gemini configuration homes. Stable conversation keys deduplicate compact
   and full logs; full-stream edit evidence survives conversation windowing.
   Native summary metadata supplies titles, workspaces and parent relationships.
+- Grok Build sessions are indexed. sessionwiki reads each conversation under
+  `~/.grok/sessions/<encoded cwd>/<session>/` (or `$GROK_HOME/sessions`):
+  messages, tool calls and results, the session title and project, and the
+  files `search_replace` changed, so `list`, `search`, `trace` and `blame`
+  cover Grok Build like the other tools. The reader was written against
+  sessions from Grok Build 1.0.92 on Linux. An edit counts only after its
+  result arrives without an error. The environment and skill reminders Grok
+  Build adds to a conversation are not indexed as your prompts.
 
 ### Fixed
 
 - Running and pending Antigravity tools remain pending; windowed transcripts
   leave results with ambiguous repeated step indices unpaired.
 - Archived sessions read from the index even when their original path still exists.
+- Windowed Grok histories report `large: true` in session windows.
 
 ## [0.34.27] - 2026-12-01
 
