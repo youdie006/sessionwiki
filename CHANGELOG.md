@@ -6,6 +6,19 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+### Added
+
+- Read Antigravity IDE and agy CLI native transcripts, including explicit
+  Gemini configuration homes. Stable conversation keys deduplicate compact
+  and full logs; full-stream edit evidence survives conversation windowing.
+  Native summary metadata supplies titles, workspaces and parent relationships.
+
+### Fixed
+
+- Running and pending Antigravity tools remain pending; windowed transcripts
+  leave results with ambiguous repeated step indices unpaired.
+- Archived sessions read from the index even when their original path still exists.
+
 ## [0.34.27] - 2026-12-01
 
 ### Changed
