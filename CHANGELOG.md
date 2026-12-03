@@ -6,6 +6,14 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+### Added
+
+- DeepSeek Harness native sessions and explicitly configured dsh-acp bridge
+  sessions are indexed. Native versioned and compressed generations are read
+  as one session; file edits count after a successful tool result. Embedders
+  can select a profile with `Dsh::in_home`. This adds indexing and search,
+  not native resume support.
+
 ## [0.34.28] - 2026-12-03
 
 ### Added

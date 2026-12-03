@@ -4,6 +4,7 @@ mod claude_code;
 mod cline;
 mod codex;
 mod continue_dev;
+mod dsh;
 mod gajae;
 mod gemini;
 mod gptme;
@@ -19,6 +20,7 @@ pub(crate) use codex::is_subagent_meta as codex_is_subagent_meta;
 #[cfg(test)]
 pub(crate) use codex::THREAD_SCANS;
 pub use codex::{Codex, CodexHistory};
+pub use dsh::Dsh;
 pub(crate) use gemini::project_root as gemini_project_root;
 pub use grok::GrokBuild;
 pub use kimi::KimiCode;
@@ -181,7 +183,7 @@ pub(crate) fn root_scope(root: Option<&Path>) -> Option<String> {
 }
 
 pub fn all() -> Vec<Box<dyn Adapter>> {
-    vec![
+    let mut adapters: Vec<Box<dyn Adapter>> = vec![
         Box::new(ClaudeCode::default()),
         Box::new(Codex::default()),
         Box::new(Codex::archived()),
@@ -192,6 +194,7 @@ pub fn all() -> Vec<Box<dyn Adapter>> {
         Box::new(opencode::OpenCode::default()),
         Box::new(Muse::default()),
         Box::new(KimiCode::default()),
+        Box::new(Dsh::default()),
         Box::new(cline::Cline),
         Box::new(cline::RooCode),
         Box::new(cline::KiloCode),
@@ -201,7 +204,12 @@ pub fn all() -> Vec<Box<dyn Adapter>> {
         Box::new(aider::Aider::default()),
         Box::new(prodex::Prodex),
         Box::new(GrokBuild::default()),
-    ]
+    ];
+    let acp = Dsh::acp_default();
+    if acp.root().is_some() {
+        adapters.push(Box::new(acp));
+    }
+    adapters
 }
 
 pub fn by_name(name: &str) -> Option<Box<dyn Adapter>> {
