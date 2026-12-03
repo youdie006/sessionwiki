@@ -611,3 +611,25 @@ fn windowed_duplicate_indices_never_link_to_a_different_occurrence() {
         assert!(s.messages.iter().all(|m| m.text.ends_with(" ⇒ pending")));
     }
 }
+
+#[test]
+fn failed_and_status_less_results_finish_their_calls() {
+    let h = tempfile::tempdir().unwrap();
+    let mut steps: Vec<Value> = edit_log("DONE")
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    steps[2].as_object_mut().unwrap().remove("status");
+    let status_less: String = steps.iter().map(|v| v.to_string() + "\n").collect();
+    for (data, outcome) in [
+        (edit_log("ERROR"), " ⇒ error"),
+        (edit_log("FAILED"), " ⇒ error"),
+        (status_less, " ⇒ ok"),
+    ] {
+        let p = transcript(h.path(), "antigravity-cli", "s", "transcript.jsonl", &data);
+        let mut s = parse_transcript(&p, "s").unwrap();
+        crate::tool_summary::fold_tool_parts(&mut s);
+        let text = &s.messages.last().unwrap().text;
+        assert!(text.contains(outcome), "{text}");
+    }
+}
