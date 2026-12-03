@@ -18,15 +18,17 @@ fn edit_log(status: &str) -> String {
 }
 #[test]
 fn native_capture_parses_messages_and_paired_tools() {
-    let home = tempfile::tempdir().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    // macOS temp dirs sit behind the /var symlink; store keys are canonical.
+    let home = tmp.path().canonicalize().unwrap();
     let path = transcript(
-        home.path(),
+        &home,
         "antigravity-cli",
         "cli-session",
         "transcript.jsonl",
         LIVE,
     );
-    let a = Antigravity::cli_in_home(home.path());
+    let a = Antigravity::cli_in_home(&home);
     let store = a.store().unwrap();
     assert_eq!(store.keys.len(), 1);
     assert!(!store.had_error);
@@ -73,13 +75,15 @@ fn roots_are_independent_and_ids_do_not_collide() {
 }
 #[test]
 fn full_and_compact_share_a_key_and_metadata_fingerprint() {
-    let h = tempfile::tempdir().unwrap();
-    let compact = transcript(h.path(), "antigravity-cli", "s", "transcript.jsonl", LIVE);
-    let a = Antigravity::cli_in_home(h.path());
+    let tmp = tempfile::tempdir().unwrap();
+    // macOS temp dirs sit behind the /var symlink; store keys are canonical.
+    let h = tmp.path().canonicalize().unwrap();
+    let compact = transcript(&h, "antigravity-cli", "s", "transcript.jsonl", LIVE);
+    let a = Antigravity::cli_in_home(&h);
     let old = a.store().unwrap();
     let id = a.parse_key(&old.keys[0].0).unwrap().id;
     let full = transcript(
-        h.path(),
+        &h,
         "antigravity-cli",
         "s",
         "transcript_full.jsonl",
