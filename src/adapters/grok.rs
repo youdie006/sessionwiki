@@ -784,13 +784,13 @@ mod tests {
         fs::create_dir(tmp.path().join("sessions")).unwrap();
         let adapter = GrokBuild::in_home(tmp.path());
         let scope = adapter.reconcile_scope().unwrap();
-        assert!(tmp
-            .path()
+        // macOS temp dirs sit behind the /var symlink; the scope is canonical.
+        let base = tmp.path().canonicalize().unwrap();
+        assert!(base
             .join("sessions/repo/uuid")
             .to_string_lossy()
             .starts_with(&scope));
-        assert!(!tmp
-            .path()
+        assert!(!base
             .join("sessions-other/repo/uuid")
             .to_string_lossy()
             .starts_with(&scope));

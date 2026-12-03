@@ -1189,8 +1189,10 @@ mod tests {
     #[test]
     fn scope_uses_canonical_home_and_never_swallows_neighbor_home() {
         let tmp = tempfile::tempdir().unwrap();
-        let a = tmp.path().join("a");
-        let ab = tmp.path().join("ab");
+        // macOS temp dirs sit behind the /var symlink; the scope is canonical.
+        let base = tmp.path().canonicalize().unwrap();
+        let a = base.join("a");
+        let ab = base.join("ab");
         fs::create_dir_all(a.join("sessions")).unwrap();
         fs::create_dir_all(ab.join("sessions")).unwrap();
         let scope = KimiCode::in_home(&a).reconcile_scope().unwrap();
