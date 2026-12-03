@@ -20,6 +20,16 @@ semantic versioning once it reaches 1.0.
   sessions from Grok Build 1.0.92 on Linux. An edit counts only after its
   result arrives without an error. The environment and skill reminders Grok
   Build adds to a conversation are not indexed as your prompts.
+- Muse Code sessions are indexed. sessionwiki reads Muse's session logs under
+  `$XDG_DATA_HOME/muse/sessions` (default `~/.local/share/muse/sessions`, on
+  every OS), so its conversations, tool calls and results appear in `list`,
+  `search` and `show`, and the files its edit tools changed appear in `trace`
+  and `blame`. Active sessions are searchable before they end. Embedders can
+  read one installation with `Muse::in_home` (Muse's configuration directory;
+  a private home keeps its sessions in `.data/muse/sessions`) or
+  `Muse::in_sessions_root`. Verified against Muse Code 1.4.24 on Linux. Muse
+  support covers discovery, indexing and reading; it does not add a native
+  `resume` command.
 
 ### Fixed
 
@@ -27,6 +37,8 @@ semantic versioning once it reaches 1.0.
   leave results with ambiguous repeated step indices unpaired.
 - Archived sessions read from the index even when their original path still exists.
 - Windowed Grok histories report `large: true` in session windows.
+- Muse detects same-millisecond appends, marks windowed histories as large,
+  and resolves each edit against the workspace active when the call was recorded.
 
 ## [0.34.27] - 2026-12-01
 
