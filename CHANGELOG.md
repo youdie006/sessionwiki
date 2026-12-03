@@ -6,35 +6,41 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+## [0.34.28] - 2026-12-03
+
 ### Added
 
-- Read Antigravity IDE and agy CLI native transcripts, including explicit
-  Gemini configuration homes. Stable conversation keys deduplicate compact
-  and full logs; full-stream edit evidence survives conversation windowing.
-  Native summary metadata supplies titles, workspaces and parent relationships.
-- Grok Build sessions are indexed. sessionwiki reads each conversation under
-  `~/.grok/sessions/<encoded cwd>/<session>/` (or `$GROK_HOME/sessions`):
-  messages, tool calls and results, the session title and project, and the
-  files `search_replace` changed, so `list`, `search`, `trace` and `blame`
-  cover Grok Build like the other tools. The reader was written against
-  sessions from Grok Build 1.0.92 on Linux. An edit counts only after its
-  result arrives without an error. The environment and skill reminders Grok
-  Build adds to a conversation are not indexed as your prompts.
-- Muse Code sessions are indexed. sessionwiki reads Muse's session logs under
-  `$XDG_DATA_HOME/muse/sessions` (default `~/.local/share/muse/sessions`, on
-  every OS), so its conversations, tool calls and results appear in `list`,
-  `search` and `show`, and the files its edit tools changed appear in `trace`
-  and `blame`. Active sessions are searchable before they end. Embedders can
-  read one installation with `Muse::in_home` (Muse's configuration directory;
-  a private home keeps its sessions in `.data/muse/sessions`) or
-  `Muse::in_sessions_root`. Verified against Muse Code 1.4.24 on Linux. Muse
-  support covers discovery, indexing and reading; it does not add a native
-  `resume` command.
-- Kimi Code sessions are indexed. SessionWiki reads Kimi Code's
-  `session_index.jsonl` and each listed session's `state.json` and
+- Antigravity IDE and agy CLI sessions are indexed (#132, thanks @jbellis and
+  @AlexZander85). sessionwiki reads the native transcripts under
+  `~/.gemini/antigravity/brain` and `~/.gemini/antigravity-cli/brain`,
+  including explicit Gemini configuration homes. Stable conversation keys
+  deduplicate compact and full logs, and full-stream edit evidence survives
+  conversation windowing. Native summary metadata supplies titles, workspaces
+  and parent relationships. Tools still running when a transcript was written
+  stay pending.
+- Grok Build sessions are indexed (#141, thanks @jbellis). sessionwiki reads
+  each conversation under `~/.grok/sessions/<encoded cwd>/<session>/` (or
+  `$GROK_HOME/sessions`): messages, tool calls and results, the session title
+  and project, and the files `search_replace` changed, so `list`, `search`,
+  `trace` and `blame` cover Grok Build like the other tools. The reader was
+  written against sessions from Grok Build 1.0.92 on Linux. An edit counts
+  only after its result arrives without an error. The environment and skill
+  reminders Grok Build adds to a conversation are not indexed as your prompts.
+- Muse Code sessions are indexed (#142, thanks @jbellis). sessionwiki reads
+  Muse's session logs under `$XDG_DATA_HOME/muse/sessions` (default
+  `~/.local/share/muse/sessions`, on every OS), so its conversations, tool
+  calls and results appear in `list`, `search` and `show`, and the files its
+  edit tools changed appear in `trace` and `blame`. Active sessions are
+  searchable before they end. Embedders can read one installation with
+  `Muse::in_home` (Muse's configuration directory; a private home keeps its
+  sessions in `.data/muse/sessions`) or `Muse::in_sessions_root`. Verified
+  against Muse Code 1.4.24 on Linux. Muse support covers discovery, indexing
+  and reading; it does not add a native `resume` command.
+- Kimi Code sessions are indexed (#143, thanks @jbellis). sessionwiki reads
+  Kimi Code's `session_index.jsonl` and each listed session's `state.json` and
   `agents/*/wire.jsonl` under `$KIMI_CODE_HOME` (default `~/.kimi-code`), so
-  `list`, `search`, `show` and `trace` cover your conversations, tool calls and
-  results, and the files Kimi's `Edit` and `Write` tools changed. Sessions
+  `list`, `search`, `show` and `trace` cover your conversations, tool calls
+  and results, and the files Kimi's `Edit` and `Write` tools changed. Sessions
   deleted or archived in Kimi Code are not indexed. The reader is checked
   against a capture from Kimi Code 2.3.2 on Linux. Embedders can read another
   installation with `KimiCode::in_home`. `resume` does not open Kimi Code
@@ -42,14 +48,9 @@ semantic versioning once it reaches 1.0.
 
 ### Fixed
 
-- Running and pending Antigravity tools remain pending; windowed transcripts
-  leave results with ambiguous repeated step indices unpaired.
-- Archived sessions read from the index even when their original path still exists.
-- Windowed Grok histories report `large: true` in session windows.
-- Muse detects same-millisecond appends, marks windowed histories as large,
-  and resolves each edit against the workspace active when the call was recorded.
-- Kimi retains indexed subagent edits when the agents directory cannot be
-  listed, and reports windowed histories as large in session windows.
+- `show`, `brief` and the web viewer read an archived session from the index
+  even when its original path still exists, for every tool (#132). They used
+  to re-read the native path and fail when only part of it survived.
 
 ## [0.34.27] - 2026-12-01
 
