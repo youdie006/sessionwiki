@@ -30,6 +30,15 @@ semantic versioning once it reaches 1.0.
   `Muse::in_sessions_root`. Verified against Muse Code 1.4.24 on Linux. Muse
   support covers discovery, indexing and reading; it does not add a native
   `resume` command.
+- Kimi Code sessions are indexed. SessionWiki reads Kimi Code's
+  `session_index.jsonl` and each listed session's `state.json` and
+  `agents/*/wire.jsonl` under `$KIMI_CODE_HOME` (default `~/.kimi-code`), so
+  `list`, `search`, `show` and `trace` cover your conversations, tool calls and
+  results, and the files Kimi's `Edit` and `Write` tools changed. Sessions
+  deleted or archived in Kimi Code are not indexed. The reader is checked
+  against a capture from Kimi Code 2.3.2 on Linux. Embedders can read another
+  installation with `KimiCode::in_home`. `resume` does not open Kimi Code
+  sessions.
 
 ### Fixed
 
@@ -39,6 +48,8 @@ semantic versioning once it reaches 1.0.
 - Windowed Grok histories report `large: true` in session windows.
 - Muse detects same-millisecond appends, marks windowed histories as large,
   and resolves each edit against the workspace active when the call was recorded.
+- Kimi retains indexed subagent edits when the agents directory cannot be
+  listed, and reports windowed histories as large in session windows.
 
 ## [0.34.27] - 2026-12-01
 

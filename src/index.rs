@@ -4130,6 +4130,9 @@ mod legacy_migration_tests {
 mod codex_history_tests;
 
 #[cfg(test)]
+mod kimi_age_tests;
+
+#[cfg(test)]
 mod native_age_tests;
 
 #[cfg(test)]

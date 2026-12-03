@@ -367,6 +367,7 @@ one feature that touches an LLM is `summarize`, and it does so by running a CLI
 | Antigravity CLI and IDE | `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl`, `~/.gemini/antigravity/brain/` | supported (native JSONL transcripts for both stores) |
 | OpenCode | `~/.local/share/opencode/opencode.db` (SQLite v1/v2; also the legacy `storage/**` JSON) | supported |
 | Muse Code | `$XDG_DATA_HOME/muse/sessions/YYYY/MM/DD/<id>/session.jsonl` (default `~/.local/share`, on every OS) | supported |
+| Kimi Code | `$KIMI_CODE_HOME/sessions/` (default `~/.kimi-code`), listed by `session_index.jsonl`; reads each session's `agents/*/wire.jsonl` | supported &mdash; indexing and search only; `resume` does not open Kimi Code sessions |
 | Cline, Roo Code, Kilo Code | VS Code `globalStorage/<ext>/tasks/<id>/` (one parser, three tools) | supported |
 | gajae-code (& Pi) | `~/.gjc/agent/sessions/**/*.jsonl` | supported |
 | Continue | `~/.continue/sessions/*.json` | supported |
