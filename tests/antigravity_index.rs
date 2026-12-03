@@ -20,10 +20,12 @@ fn write(home: &Path, variant: &str, id: &str) -> PathBuf {
 #[test]
 fn real_index_scopes_stores_preserves_notes_and_keeps_live_data_on_read_errors() {
     let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().join("gemini");
+    // macOS temp dirs sit behind the /var symlink; store keys are canonical.
+    let base = dir.path().canonicalize().unwrap();
+    let home = base.join("gemini");
     let cli = write(&home, "antigravity-cli", "same-id");
     write(&home, "antigravity", "same-id");
-    std::env::set_var("SESSIONWIKI_DATA", dir.path().join("cache"));
+    std::env::set_var("SESSIONWIKI_DATA", base.join("cache"));
     let mut conn = index::open().unwrap();
     let adapters: Vec<Box<dyn Adapter>> = vec![
         Box::new(Antigravity::cli_in_home(&home)),
@@ -40,7 +42,8 @@ fn real_index_scopes_stores_preserves_notes_and_keeps_live_data_on_read_errors()
     index::set_note(&conn, &sid, "keep note").unwrap();
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_sessionwiki"))
         .args(["show", &sid])
-        .env("SESSIONWIKI_DATA", dir.path().join("cache"))
+        .env("HOME", &base)
+        .env("SESSIONWIKI_DATA", base.join("cache"))
         .output()
         .unwrap();
     assert!(
@@ -54,7 +57,7 @@ fn real_index_scopes_stores_preserves_notes_and_keeps_live_data_on_read_errors()
     // clean deletion. The adapter must retain the inventory error guard.
     #[cfg(unix)]
     {
-        let outside = dir.path().join("outside");
+        let outside = base.join("outside");
         std::fs::write(&outside, "private").unwrap();
         std::fs::remove_file(&cli).unwrap();
         std::os::unix::fs::symlink(&outside, &cli).unwrap();
@@ -82,7 +85,8 @@ fn real_index_scopes_stores_preserves_notes_and_keeps_live_data_on_read_errors()
     assert_eq!(hits.iter().filter(|h| h.row.archived).count(), 1);
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_sessionwiki"))
         .args(["show", &sid])
-        .env("SESSIONWIKI_DATA", dir.path().join("cache"))
+        .env("HOME", &base)
+        .env("SESSIONWIKI_DATA", base.join("cache"))
         .output()
         .unwrap();
     assert!(

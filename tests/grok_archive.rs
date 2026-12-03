@@ -35,6 +35,7 @@ fn show_reads_archived_grok_history_when_summary_directory_survives() {
     assert!(dir.exists());
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_sessionwiki"))
         .args(["show", &hits[0].row.session_id])
+        .env("HOME", temp.path())
         .env("SESSIONWIKI_DATA", temp.path().join("cache"))
         .output()
         .unwrap();
