@@ -8,6 +8,10 @@ semantic versioning once it reaches 1.0.
 
 ### Added
 
+- Read Antigravity IDE and agy CLI native transcripts, including explicit
+  Gemini configuration homes. Stable conversation keys deduplicate compact
+  and full logs; full-stream edit evidence survives conversation windowing.
+  Native summary metadata supplies titles, workspaces and parent relationships.
 - Grok Build sessions are indexed. sessionwiki reads each conversation under
   `~/.grok/sessions/<encoded cwd>/<session>/` (or `$GROK_HOME/sessions`):
   messages, tool calls and results, the session title and project, and the
@@ -19,8 +23,10 @@ semantic versioning once it reaches 1.0.
 
 ### Fixed
 
-- Windowed Grok histories report `large: true` in session windows. Archived
-  conversations remain readable when only their summary directory survives.
+- Running and pending Antigravity tools remain pending; windowed transcripts
+  leave results with ambiguous repeated step indices unpaired.
+- Archived sessions read from the index even when their original path still exists.
+- Windowed Grok histories report `large: true` in session windows.
 
 ## [0.34.27] - 2026-12-01
 
