@@ -6,6 +6,8 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+## [0.34.29] - 2026-12-04
+
 ### Changed
 
 - The README banners and the social preview image said 11 supported tools;
@@ -26,6 +28,9 @@ semantic versioning once it reaches 1.0.
 - CI now builds, lints and tests on macOS as well as Linux. macOS-only test
   failures used to surface only in the manual pre-release run on a Mac, as the
   five fixed in #149 did.
+- The npm package declares its MCP Registry name,
+  `io.github.youdie006/sessionwiki`, so the server can be published to the
+  official MCP Registry.
 
 ## [0.34.28] - 2026-12-03
 
