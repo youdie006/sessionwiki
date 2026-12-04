@@ -14,7 +14,7 @@ fn incomplete_discovery_preserves_indexed_sessions() {
     let file = root.join("one.json");
     fs::write(
         &file,
-        r#"{"messages":[{"role":"user","content":"preserve unique transcript"}]}"#,
+        r#"{"cwd":"/work/project","messages":[{"role":"user","content":"preserve unique transcript"},{"role":"assistant","tool_calls":[{"id":"edit","function":{"name":"edit_file","arguments":"{\"path\":\"src/a.rs\"}"}}]}],"tool_outcomes":{"edit":{"status":"completed"}}}"#,
     )
     .unwrap();
     let mut conn = index::open().unwrap();
@@ -26,10 +26,20 @@ fn incomplete_discovery_preserves_indexed_sessions() {
             .len(),
         1
     );
+    assert_eq!(
+        index::sessions_for_file(&conn, "/work/project/src/a.rs", 10)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(index::sessions_for_file(&conn, "/unrelated/src/a.rs", 10)
+        .unwrap()
+        .is_empty());
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_sessionwiki"))
         .args(["sync", "--tool", "dsh"])
         .env("SESSIONWIKI_DATA", data.path().join("index"))
         .env("DSH_HOME", &home)
+        .env("HOME", data.path())
         .env_remove("DSH_ACP_DATA_DIR")
         .output()
         .unwrap();

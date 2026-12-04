@@ -758,6 +758,40 @@ mod tests {
     }
 
     #[test]
+    fn unmatched_edit_is_not_applied() {
+        let (_temp, dir, header) = fixture("unmatched");
+        write_rows(
+            &dir.join("session.v2.jsonl"),
+            &[
+                header,
+                call(
+                    1,
+                    "c",
+                    "write",
+                    json!({"file_path":"/work/unmatched.rs","content":"x"}),
+                ),
+            ],
+        );
+        let session = parsed(&dir);
+        assert!(session.edits.is_empty());
+        assert!(session.touched.is_empty());
+    }
+
+    #[test]
+    fn conflicting_sequence_is_rejected_but_identical_duplicate_is_ignored() {
+        let (_temp, dir, header) = fixture("sequence");
+        let row = user(1, "first");
+        let file = dir.join("session.v2.jsonl");
+        write_rows(&file, &[header.clone(), row.clone(), row.clone()]);
+        assert_eq!(parsed(&dir).messages.len(), 1);
+        write_rows(&file, &[header, row, user(1, "different")]);
+        assert!(parse(dir.to_str().unwrap())
+            .unwrap_err()
+            .to_string()
+            .contains("conflicting native event sequence"));
+    }
+
+    #[test]
     fn latest_generation_is_one_stable_directory_key_and_changes_token() {
         let (temp, dir, mut header) = fixture("migration");
         header["version"] = json!(0);

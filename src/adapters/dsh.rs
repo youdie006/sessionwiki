@@ -7,8 +7,8 @@
 mod native;
 
 use super::{
-    bounded_redacted_output, dedup_paths, ok_or_flag, parse_ts, redacted_truncate, root_scope,
-    title_from_messages, Adapter, Discovered, Store,
+    bounded_redacted_output, clean_path, dedup_paths, ok_or_flag, parse_ts, redacted_truncate,
+    root_scope, title_from_messages, Adapter, Discovered, Store,
 };
 use crate::model::{Message, Role, Session, ToolCall, ToolResult};
 use anyhow::{Context, Result};
@@ -161,6 +161,27 @@ fn content_text(content: &Value) -> String {
         .join("\n")
 }
 
+fn resolve_touched_path(path: &str, cwd: Option<&str>) -> Option<String> {
+    let path = clean_path(path)?;
+    let Some(cwd) = cwd.filter(|cwd| Path::new(cwd).is_absolute()) else {
+        return Some(path);
+    };
+    if Path::new(&path).is_absolute() {
+        return Some(path);
+    }
+    let mut resolved = PathBuf::from(cwd);
+    for part in Path::new(&path).components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                resolved.pop();
+            }
+            part => resolved.push(part),
+        }
+    }
+    Some(resolved.to_string_lossy().into_owned())
+}
+
 fn parse_acp(path: &Path) -> Result<Session> {
     let body = crate::util::read_to_string_capped(path)?;
     let record: Value = serde_json::from_str(&body)
@@ -195,10 +216,9 @@ fn parse_acp(path: &Path) -> Result<Session> {
                 ToolResult {
                     call_id: call_id.map(str::to_owned),
                     text: bounded_redacted_output(&text),
-                    is_error: outcome
-                        .and_then(|o| o.get("status"))
-                        .and_then(Value::as_str)
-                        == Some("failed"),
+                    is_error: outcome.is_some_and(|o| {
+                        o.get("status").and_then(Value::as_str) != Some("completed")
+                    }),
                 },
             ));
             continue;
@@ -239,7 +259,11 @@ fn parse_acp(path: &Path) -> Result<Session> {
                 == Some("completed");
             if completed && matches!(name, "write_file" | "edit_file") {
                 if let Some(path) = args.get("path").and_then(Value::as_str) {
-                    touched.push(path.to_owned());
+                    if let Some(path) =
+                        resolve_touched_path(path, record.get("cwd").and_then(Value::as_str))
+                    {
+                        touched.push(path);
+                    }
                 }
             }
             messages.push(Message::tool_call(
@@ -289,7 +313,7 @@ mod tests {
     #[test]
     fn bridge_messages_tools_metadata_and_redaction() {
         let home = tempfile::tempdir().unwrap();
-        let root = home.path().join("sessions");
+        let root = home.path().canonicalize().unwrap().join("sessions");
         std::fs::create_dir(&root).unwrap();
         let path = root.join("sample.json");
         std::fs::write(&path, json!({
@@ -382,6 +406,91 @@ mod tests {
     }
 
     #[test]
+    fn bridge_outcomes_and_paths_survive_folding() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("record.json");
+        let ids = [
+            "completed",
+            "failed",
+            "cancelled",
+            "denied",
+            "pending",
+            "unknown",
+            "no_status",
+            "malformed",
+            "missing",
+        ];
+        let paths = [
+            "src/./a.rs",
+            "bad.rs",
+            "bad.rs",
+            "bad.rs",
+            "bad.rs",
+            "bad.rs",
+            "bad.rs",
+            "bad.rs",
+            "bad.rs",
+        ];
+        let mut calls: Vec<_> = ids.iter().zip(paths).map(|(id, path)| json!({
+            "id": id, "function": {"name": "edit_file", "arguments": json!({"path": path}).to_string()}
+        })).collect();
+        for (id, path) in [
+            ("traverse", "../other.rs"),
+            ("absolute", "/else/file.rs"),
+            ("duplicate", "src/a.rs"),
+        ] {
+            calls.push(json!({"id":id,"function":{"name":"write_file","arguments":json!({"path":path}).to_string()}}));
+        }
+        let mut messages = vec![json!({"role":"assistant","tool_calls":calls})];
+        messages.extend(
+            ids.iter()
+                .map(|id| json!({"role":"tool","tool_call_id":id,"content":"result"})),
+        );
+        let record = json!({"cwd":"/work/project", "messages":messages, "tool_outcomes":{
+            "completed":{"status":"completed"}, "failed":{"status":"failed"},
+            "cancelled":{"status":"cancelled"}, "denied":{"status":"denied"},
+            "pending":{"status":"pending"}, "unknown":{"status":"something-new"},
+            "no_status":{}, "malformed":42, "traverse":{"status":"completed"},
+            "absolute":{"status":"completed"}, "duplicate":{"status":"completed"}
+        }});
+        std::fs::write(&file, record.to_string()).unwrap();
+        let adapter = Dsh::in_home(home.path());
+        let session = super::super::parse_session_key(&adapter, file.to_str().unwrap()).unwrap();
+        assert_eq!(
+            session.touched,
+            ["/work/project/src/a.rs", "/work/other.rs", "/else/file.rs"]
+        );
+        let summaries: Vec<_> = session
+            .messages
+            .iter()
+            .filter_map(|m| match &m.tool {
+                Some(ToolEvent::Summary(s)) => Some(s.is_error),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            &summaries[..ids.len()],
+            [
+                Some(false),
+                Some(true),
+                Some(true),
+                Some(true),
+                Some(true),
+                Some(true),
+                Some(true),
+                Some(true),
+                Some(false)
+            ]
+        );
+        for cwd in [None, Some("relative")] {
+            assert_eq!(
+                resolve_touched_path("../a.rs", cwd).as_deref(),
+                Some("../a.rs")
+            );
+        }
+    }
+
+    #[test]
     fn acp_requires_explicit_environment() {
         const CHILD: &str = "SESSIONWIKI_DSH_ACP_TEST_CHILD";
         if let Some(expected) = std::env::var_os(CHILD) {
@@ -403,13 +512,15 @@ mod tests {
             }
             return;
         }
+        let isolated_home = tempfile::tempdir().unwrap();
         for value in [None, Some("")] {
             let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
             cmd.args([
                 "--exact",
                 "adapters::dsh::tests::acp_requires_explicit_environment",
             ])
-            .env(CHILD, "disabled");
+            .env(CHILD, "disabled")
+            .env("HOME", isolated_home.path());
             if let Some(value) = value {
                 cmd.env("DSH_ACP_DATA_DIR", value);
             } else {
@@ -423,6 +534,7 @@ mod tests {
                 "--exact",
                 "adapters::dsh::tests::acp_requires_explicit_environment"
             ])
+            .env("HOME", isolated_home.path())
             .env(CHILD, home.path())
             .env("DSH_ACP_DATA_DIR", home.path())
             .status()
