@@ -6,6 +6,15 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+### Changed
+
+- The README shows the web UI as a four-screen gallery instead of one image
+  per section, puts the install commands in one table, and documents `doctor`.
+  The `scan` example and the terminal recording show the 0.34.29 output, and
+  the adapter example uses the current `discover` signature. The Korean README
+  gains the npm install and the `tokenizer`, `tool-output` and `doctor`
+  commands, and no longer links an image that does not exist.
+
 ## [0.34.29] - 2026-12-04
 
 ### Changed

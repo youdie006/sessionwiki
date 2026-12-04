@@ -86,11 +86,19 @@ BEATS = [
         "cmd": "sessionwiki scan",
         "out": [
             [("TOOL          SESSIONS      SIZE  OLDEST      NEWEST", DIM, False)],
-            [("claude-code       1763   1.1 GB  2026-03-27  2026-06-12", FG, False)],
-            [("codex             2340  45.9 GB  2025-08-21  2026-06-12", FG, False)],
-            [("gemini              50   1.2 MB  2026-04-02  2026-06-10", FG, False)],
+            [("claude-code        873   13.5 GB  2026-03-27  2026-12-04", FG, False)],
+            [("codex             2297   59.4 GB  2025-08-21  2026-12-04", FG, False)],
+            [("gemini              59    1.5 MB  2026-04-02  2026-06-30", FG, False)],
+            [("antigravity          8  207.5 KB  2026-06-19  2026-06-30", FG, False)],
+            [("prodex             793    5.7 MB  2026-07-08  2026-12-04", FG, False)],
             [("", FG, False)],
-            [("4153 sessions across 3 tools, 47.0 GB on disk.", WHITE, True)],
+            [
+                (
+                    "4030 session(s) and 13862 subagent transcript(s) across 5 tool(s), 73.0 GB on disk.",
+                    WHITE,
+                    True,
+                )
+            ],
         ],
         "hold": 1700,
     },
