@@ -173,9 +173,6 @@ fn resolve_touched_path(path: &str, cwd: Option<&str>) -> Option<String> {
     for part in Path::new(&path).components() {
         match part {
             std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                resolved.pop();
-            }
             part => resolved.push(part),
         }
     }
@@ -458,7 +455,11 @@ mod tests {
         let session = super::super::parse_session_key(&adapter, file.to_str().unwrap()).unwrap();
         assert_eq!(
             session.touched,
-            ["/work/project/src/a.rs", "/work/other.rs", "/else/file.rs"]
+            [
+                "/work/project/src/a.rs",
+                "/work/project/../other.rs",
+                "/else/file.rs"
+            ]
         );
         let summaries: Vec<_> = session
             .messages
@@ -488,6 +489,29 @@ mod tests {
                 Some("../a.rs")
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bridge_preserves_parent_segments_through_symlinks() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let cwd = root.join("project");
+        let elsewhere = root.join("elsewhere");
+        std::fs::create_dir(&cwd).unwrap();
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, cwd.join("link")).unwrap();
+        let file = root.join("record.json");
+        let record = json!({"cwd":cwd, "messages":[{"role":"assistant", "tool_calls":[{
+            "id":"edit", "function":{"name":"edit_file", "arguments":json!({"path":"link/../file.rs"}).to_string()}
+        }]}], "tool_outcomes":{"edit":{"status":"completed"}}});
+        std::fs::write(&file, record.to_string()).unwrap();
+        let session = Dsh::in_home(&root).parse(&file).unwrap();
+        assert_eq!(
+            session.touched,
+            [cwd.join("link/../file.rs").to_string_lossy().into_owned()]
+        );
+        assert_ne!(session.touched[0], cwd.join("file.rs").to_string_lossy());
     }
 
     #[test]
