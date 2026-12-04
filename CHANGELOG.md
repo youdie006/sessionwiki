@@ -6,6 +6,12 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+### Maintenance
+
+- CI now builds, lints and tests on macOS as well as Linux. macOS-only test
+  failures used to surface only in the manual pre-release run on a Mac, as the
+  five fixed in #149 did.
+
 ## [0.34.28] - 2026-12-03
 
 ### Added
