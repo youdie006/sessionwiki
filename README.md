@@ -381,6 +381,8 @@ get through.
 | gajae-code (& Pi) | `~/.gjc/agent/sessions/**/*.jsonl` | supported |
 | Continue | `~/.continue/sessions/*.json` | supported |
 | gptme | `~/.local/share/gptme/logs/<session>/conversation.jsonl` | supported |
+| DeepSeek Harness | `$DSH_HOME/sessions/` (default `~/.dsh/sessions/`), versioned native logs | supported &mdash; indexing and search only |
+| dsh-acp bridge | `$DSH_ACP_DATA_DIR/sessions/` when explicitly configured | supported &mdash; indexing and search only |
 | Grok Build | `~/.grok/sessions/<encoded cwd>/<session>/chat_history.jsonl` (`$GROK_HOME` overrides `~/.grok`) | supported |
 | prodex (ChatGPT Pro consults) | per-repo `.bridge/tasks|results` via the `~/.local/share/prodex/bridges.json` registry (prodex >=0.11.0); `resume` opens the ChatGPT thread | supported |
 | aider | per-repo `.aider.chat.history.md` (markdown), found by a bounded walk of home; on macOS the walk skips Pictures, Movies, Music and the Trash (no code there, and each would raise a permission prompt) - set `SESSIONWIKI_AIDER_ROOTS` to search somewhere specific | supported |
