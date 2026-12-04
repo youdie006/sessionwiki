@@ -6,6 +6,11 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+### Fixed
+
+- Claude Code `str_replace_based_edit_tool` calls with `command: "view"` no
+  longer count as file edits, while remaining visible in the session transcript.
+
 ### Added
 
 - DeepSeek Harness native sessions and explicitly configured dsh-acp bridge

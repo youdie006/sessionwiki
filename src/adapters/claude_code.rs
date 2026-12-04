@@ -329,6 +329,9 @@ fn edited_path(name: &str, input: Option<&Value>) -> Option<String> {
         return None;
     }
     let input = input?;
+    if name == "str_replace_based_edit_tool" && input["command"] == "view" {
+        return None;
+    }
     for key in ["file_path", "notebook_path", "path"] {
         if let Some(p) = input.get(key).and_then(Value::as_str) {
             if !p.is_empty() {
@@ -564,6 +567,74 @@ mod tests {
         assert!(session.edits[0].snippet.contains("let fixed = true;"));
         // touched stays consistent with edits (same path).
         assert_eq!(session.touched, vec!["/repo/src/auth.rs".to_string()]);
+    }
+
+    #[test]
+    fn successful_view_is_visible_but_not_touched_or_an_edit_even_when_windowed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sess.jsonl");
+        let mut transcript =
+            String::from("{\"type\":\"user\",\"message\":{\"content\":\"inspect these files\"}}\n");
+        // Keep the tool calls out of the retained window so edit evidence must
+        // come from the full-file scan.
+        for _ in 0..100 {
+            transcript.push_str(&format!(
+                "{{\"type\":\"user\",\"message\":{{\"content\":\"{}\"}}}}\n",
+                "padding".repeat(20)
+            ));
+        }
+        transcript.push_str(
+            r#"{"type":"assistant","timestamp":"2026-07-01T10:00:00Z","message":{"content":[{"type":"tool_use","id":"view-1","name":"str_replace_based_edit_tool","input":{"command":"view","path":"/repo/src/read.rs"}}]}}"#,
+        );
+        transcript.push('\n');
+        transcript.push_str(
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"view-1","is_error":false,"content":"file contents"}]}}"#,
+        );
+        transcript.push('\n');
+        transcript.push_str(
+            r#"{"type":"assistant","timestamp":"2026-07-01T10:00:02Z","message":{"content":[{"type":"tool_use","id":"edit-1","name":"Edit","input":{"file_path":"/repo/src/changed.rs","old_string":"old","new_string":"new"}},{"type":"tool_use","id":"write-1","name":"Write","input":{"file_path":"/repo/src/new.rs","content":"created"}}]}}"#,
+        );
+        transcript.push('\n');
+        transcript.push_str(
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"edit-1","is_error":false,"content":"edited"},{"type":"tool_result","tool_use_id":"write-1","is_error":false,"content":"written"}]}}"#,
+        );
+        transcript.push('\n');
+        std::fs::write(&path, transcript).unwrap();
+
+        let session = ClaudeCode::default().parse(&path).unwrap();
+        assert_eq!(
+            session.touched,
+            vec!["/repo/src/changed.rs", "/repo/src/new.rs"]
+        );
+        assert_eq!(session.edits.len(), 2);
+        assert!(session
+            .edits
+            .iter()
+            .any(|edit| edit.path == "/repo/src/changed.rs"));
+        assert!(session
+            .edits
+            .iter()
+            .any(|edit| edit.path == "/repo/src/new.rs"));
+        assert!(session.messages.iter().any(|message| matches!(
+            &message.tool,
+            Some(crate::model::ToolEvent::Part(crate::model::ToolPart::Call(call)))
+                if call.id.as_deref() == Some("view-1")
+                    && call.name == "str_replace_based_edit_tool"
+        )));
+        assert!(session.messages.iter().any(|message| matches!(
+            &message.tool,
+            Some(crate::model::ToolEvent::Part(crate::model::ToolPart::Result(result)))
+                if result.call_id.as_deref() == Some("view-1")
+                    && result.text == "file contents"
+                    && !result.is_error
+        )));
+
+        crate::util::TEST_WINDOW.with(|window| window.set(Some((2_000, 100, 100))));
+        let windowed = ClaudeCode::default().parse(&path).unwrap();
+        crate::util::TEST_WINDOW.with(|window| window.set(None));
+        assert!(windowed.title.starts_with("[large]"));
+        assert_eq!(windowed.touched, session.touched);
+        assert_eq!(windowed.edits.len(), 2);
     }
 
     /// An embedder points one adapter at each Claude Code install. The adapter
