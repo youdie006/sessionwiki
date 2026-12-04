@@ -2,7 +2,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/youdie006/sessionwiki/main/docs/banner-dark.png">
-  <img src="docs/banner.png" alt="sessionwiki — every AI coding session you've ever had: searchable, linkable, resumable, across 11 AI coding tools. 100% local.">
+  <img src="docs/banner.png" alt="sessionwiki — every AI coding session you've ever had: searchable, linkable, resumable, across 16 AI coding tools. 100% local.">
 </picture>
 
 <a href="https://github.com/youdie006/sessionwiki/actions/workflows/ci.yml"><img src="https://github.com/youdie006/sessionwiki/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
@@ -36,7 +36,7 @@ gemini                50     1.2 MB  2026-04-02   2026-06-10    ~/.gemini/tmp
 4153 sessions across 3 tools, 47.0 GB on disk.
 ```
 
-That is one real machine. Run it on yours &mdash; the number is usually a surprise. That conversation where Claude fixed your CORS bug three weeks ago is still on your disk, you just can't find it: each tool writes its sessions in its own format and folder, on every machine you use, and after a few months that is thousands of solved problems with no way back to any of them.
+That is one real machine, measured in June 2026. Run it on yours &mdash; the number is usually a surprise. That conversation where Claude fixed your CORS bug three weeks ago is still on your disk, you just can't find it: each tool writes its sessions in its own format and folder, on every machine you use, and after a few months that is thousands of solved problems with no way back to any of them.
 
 ## What you can do with it
 
@@ -269,7 +269,7 @@ summary lines). In the default `summary` mode it keeps no full tool results;
 failed calls include their first output line in the compact summary. Use
 `sessionwiki tool-output full` to retain up to 8 KB of redacted tool output per
 result in a separate, non-searchable column. The index is far
-smaller than the raw stores &mdash; roughly 7&times; on the machine above (47 GB
+smaller than the raw stores &mdash; roughly 7&times; on the machine above in June 2026 (47 GB
 &rarr; ~7 GB). Delete the old raw sessions to free the space and `search`,
 `trace`, `brief`, and reading still work from the index. The tradeoff: an
 archived session is the distilled transcript, not the byte-exact original &mdash;
