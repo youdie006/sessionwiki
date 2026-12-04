@@ -1461,6 +1461,40 @@ pub fn sync_with(
     adapters: &[Box<dyn Adapter>],
     since: Option<i64>,
 ) -> Result<()> {
+    sync_with_progress(conn, adapters, since, &mut |_| {})
+}
+
+/// A snapshot of the work attempted for one adapter during a sync.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SyncProgress<'a> {
+    /// The current adapter's tool name.
+    pub tool: &'a str,
+    /// One-based position of the adapter in the supplied list.
+    pub adapter: usize,
+    /// Number of supplied adapters, including those with no pending work.
+    pub adapters: usize,
+    /// Number of pending sessions whose parse was attempted.
+    pub done: usize,
+    /// Pending sessions to attempt, or `None` while discovery is in progress.
+    pub total: Option<usize>,
+}
+
+/// Like [`sync_with`], reporting per-adapter progress to an embedder.
+///
+/// Each adapter starts with `done = 0, total = None`, followed after discovery
+/// by `done = 0, total = Some(n)`, including when `n` is zero. Unchanged,
+/// restored, out-of-range and unstatable sessions are excluded from `n`.
+/// Each attempted parse advances `done`, including parse failures. Callbacks
+/// run synchronously and may run inside an index transaction: an attempted
+/// session is not necessarily committed yet. A database error can stop sync
+/// before a final report; parse errors are reported and sync continues as in
+/// [`sync_with`]. An empty adapter list produces no callbacks.
+pub fn sync_with_progress(
+    conn: &mut Connection,
+    adapters: &[Box<dyn Adapter>],
+    since: Option<i64>,
+    on_progress: &mut dyn FnMut(&SyncProgress<'_>),
+) -> Result<()> {
     // Per-session progress redraws one line with `\r`, which only means
     // anything on a terminal. Redirected into a log it becomes a single line
     // megabytes long, so decide once per sync and skip those writes when stderr
@@ -1488,11 +1522,21 @@ pub fn sync_with(
     }
 
     let mut archived_total = 0usize;
-    for adapter in adapters {
+    for (adapter_index, adapter) in adapters.iter().enumerate() {
         // `store_present` tells "the tool pruned some sessions" (root exists,
         // those gone) apart from "the whole store vanished" (uninstall,
         // unmounted) - we must not mass-archive on the latter.
         let tool = adapter.name();
+        let mut report = |done, total| {
+            on_progress(&SyncProgress {
+                tool,
+                adapter: adapter_index + 1,
+                adapters: adapters.len(),
+                done,
+                total,
+            })
+        };
+        report(0, None);
         let store_present = adapter.root().is_some_and(|r| r.exists());
 
         // Shared store (e.g. OpenCode's SQLite db): enumerate sessions by key +
@@ -1522,6 +1566,7 @@ pub fn sync_with(
                 seen.push(key.clone());
             }
             restore_unchanged(conn, &restore)?;
+            report(0, Some(pending.len()));
             // Reconcile deletions only when the whole store was read this run.
             // If a backing db was present but unreadable (locked, half-written),
             // `seen` is partial - pruning off it would archive the whole corpus
@@ -1564,6 +1609,7 @@ pub fn sync_with(
                         Err(e) => {
                             failed += 1;
                             eprintln!("\r[{tool}] failed to parse {key}: {e:#}");
+                            report(i + 1, Some(total));
                             continue;
                         }
                     };
@@ -1596,6 +1642,7 @@ pub fn sync_with(
                         }
                     }
                     index_one(&tx, &session, key, token, 0, output_mode)?;
+                    report(i + 1, Some(total));
                 }
                 tx.commit()?;
                 report_indexed(tool, total, failed);
@@ -1644,6 +1691,7 @@ pub fn sync_with(
             seen.push(key);
         }
         restore_unchanged(conn, &restore)?;
+        report(0, Some(pending.len()));
 
         // Same guard the shared-store path has: a partial walk (an unreadable
         // directory) means `seen` is incomplete - reconciling deletions off it
@@ -1684,11 +1732,13 @@ pub fn sync_with(
                 Err(e) => {
                     failed += 1;
                     eprintln!("\r[{tool}] failed to parse {}: {e:#}", path.display());
+                    report(done, Some(total));
                     continue;
                 }
             };
             let key = path.to_string_lossy();
             index_one(&tx, &session, &key, mtime, size, output_mode)?;
+            report(done, Some(total));
         }
         tx.commit()?;
         report_indexed(tool, total, failed);
@@ -4642,6 +4692,141 @@ mod embedder_hook_tests {
         assert_eq!(rows[0].title, "a restored session");
         assert_eq!(rows[0].msg_count, 1);
         assert!(!rows[0].archived, "a listed session stays live");
+    }
+
+    struct ProgressAdapter {
+        root: PathBuf,
+        shared: bool,
+    }
+
+    impl Adapter for ProgressAdapter {
+        fn name(&self) -> &'static str {
+            "mjolnir"
+        }
+        fn root(&self) -> Option<PathBuf> {
+            Some(self.root.clone())
+        }
+        fn discover(&self) -> Discovered {
+            Discovered {
+                files: ["good", "bad"].iter().map(|n| self.root.join(n)).collect(),
+                had_error: false,
+            }
+        }
+        fn parse(&self, path: &Path) -> Result<Session> {
+            let key = path.to_string_lossy();
+            if key.ends_with("bad") {
+                anyhow::bail!("intentional parse failure")
+            }
+            let mut session = FakeStore {
+                keys: vec![],
+                scope: None,
+            }
+            .parse_key(&key)?;
+            session.id = key.into_owned();
+            Ok(session)
+        }
+        fn store(&self) -> Option<Store> {
+            self.shared.then(|| Store {
+                keys: ["good", "bad", "old"]
+                    .iter()
+                    .map(|n| {
+                        (
+                            self.root.join(n).to_string_lossy().into_owned(),
+                            if *n == "old" { 1 } else { 20 },
+                        )
+                    })
+                    .collect(),
+                files: vec![],
+                had_error: false,
+            })
+        }
+        fn parse_key(&self, key: &str) -> Result<Session> {
+            self.parse(Path::new(key))
+        }
+        fn reconcile_scope(&self) -> Option<String> {
+            Some(format!("{}/", self.root.display()))
+        }
+    }
+
+    #[test]
+    fn progress_covers_shared_and_file_sessions_and_skips() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join("shared");
+        let files = dir.path().join("files");
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::create_dir_all(&files).unwrap();
+        for name in ["good", "bad"] {
+            std::fs::write(files.join(name), "session").unwrap();
+        }
+        let adapters: Vec<Box<dyn Adapter>> = vec![
+            Box::new(ProgressAdapter {
+                root: shared,
+                shared: true,
+            }),
+            Box::new(ProgressAdapter {
+                root: files,
+                shared: false,
+            }),
+        ];
+        let mut c = Connection::open_in_memory().unwrap();
+        create_cache_schema(&c).unwrap();
+        let collect = |c: &mut Connection| {
+            let mut reports = Vec::new();
+            sync_with_progress(c, &adapters, Some(10), &mut |p| {
+                assert_eq!(p.tool, "mjolnir");
+                reports.push((p.adapter, p.adapters, p.done, p.total))
+            })
+            .unwrap();
+            reports
+        };
+        assert_eq!(
+            collect(&mut c),
+            [
+                (1, 2, 0, None),
+                (1, 2, 0, Some(2)),
+                (1, 2, 1, Some(2)),
+                (1, 2, 2, Some(2)),
+                (2, 2, 0, None),
+                (2, 2, 0, Some(2)),
+                (2, 2, 1, Some(2)),
+                (2, 2, 2, Some(2)),
+            ]
+        );
+        // Successful unchanged sessions are skipped; failures are retried.
+        assert_eq!(
+            collect(&mut c),
+            [
+                (1, 2, 0, None),
+                (1, 2, 0, Some(1)),
+                (1, 2, 1, Some(1)),
+                (2, 2, 0, None),
+                (2, 2, 0, Some(1)),
+                (2, 2, 1, Some(1)),
+            ]
+        );
+        let count: i64 = c
+            .query_row("SELECT count(*) FROM files", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn progress_reports_empty_adapters_and_empty_list() {
+        let mut c = Connection::open_in_memory().unwrap();
+        create_cache_schema(&c).unwrap();
+        let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(FakeStore {
+            keys: vec![],
+            scope: None,
+        })];
+        let mut reports = Vec::new();
+        sync_with_progress(&mut c, &adapters, None, &mut |p| {
+            reports.push((p.done, p.total))
+        })
+        .unwrap();
+        assert_eq!(reports, [(0, None), (0, Some(0))]);
+        reports.clear();
+        sync_with_progress(&mut c, &[], None, &mut |p| reports.push((p.done, p.total))).unwrap();
+        assert!(reports.is_empty());
     }
 
     /// A row whose tool only an embedder's adapter knows still shows that
