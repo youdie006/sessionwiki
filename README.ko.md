@@ -2,7 +2,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/youdie006/sessionwiki/main/docs/banner-ko-dark.png">
-  <img src="docs/banner-ko.png" alt="sessionwiki — 지금까지의 모든 AI 코딩 세션: 검색·연결·이어가기, AI 코딩 도구 16종. 100% 로컬.">
+  <img src="docs/banner-ko.png" alt="sessionwiki — 지금까지의 모든 AI 코딩 세션: 검색·연결·이어가기, AI 코딩 도구 17종. 100% 로컬.">
 </picture>
 
 <a href="https://github.com/youdie006/sessionwiki/actions/workflows/ci.yml"><img src="https://github.com/youdie006/sessionwiki/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
@@ -252,7 +252,7 @@ flowchart LR
         B["~/.codex/sessions"]
         C["OpenCode, Gemini, Kimi,<br>Cline, aider 등"]
     end
-    A & B & C --> AD["어댑터<br>툴마다 하나<br>16개 툴"]
+    A & B & C --> AD["어댑터<br>툴마다 하나<br>17개 툴"]
     AD --> IDX[("SQLite FTS5<br>인덱스<br>비밀값 가림<br>지워진 세션 보존")]
     IDX --> CLI["CLI<br>search / trace<br>blame / show<br>resume / brief"]
     IDX --> WEB["웹 뷰어<br>127.0.0.1 전용"]
@@ -286,6 +286,7 @@ flowchart LR
 | Continue | `~/.continue/sessions/*.json` | 지원 |
 | gptme | `~/.local/share/gptme/logs/<session>/conversation.jsonl` | 지원 |
 | Grok Build | `~/.grok/sessions/<encoded cwd>/<session>/chat_history.jsonl` (`$GROK_HOME`이 `~/.grok`을 대신함) | 지원 |
+| DeepSeek Harness | `$DSH_HOME/sessions/` (기본 `~/.dsh/sessions/`), 버전별 네이티브 로그 | 지원 &mdash; 인덱싱과 검색만 |
 | prodex (ChatGPT Pro 상담) | 레포별 `.bridge/tasks|results`, `~/.local/share/prodex/bridges.json` 레지스트리로 찾음 (prodex >=0.11.0); `resume`은 ChatGPT 스레드를 엶 | 지원 |
 | aider | 레포별 `.aider.chat.history.md` (마크다운) | 지원 |
 | Cursor, Zed, ... | | 예정 &mdash; PR 환영 |
@@ -311,7 +312,7 @@ AI 세션 기록 탐색은 이미 활발한 분야입니다. 아래 도구들은
 
 **`trace <파일>`** 은 한 파일에서 그것을 편집한 AI 대화로 거슬러 갑니다 &mdash; 소급으로, 훅 없이, 모든 툴을 가로질러, [툴이 이미 지워버린 세션까지](#아무것도-잃지-않기-아카이브-모드). 생성 시점 훅은 이미 가진 세션에 대해 이걸 못 하고, 단일 툴 뷰어는 툴을 가로질러 못 합니다.
 
-솔직한 트레이드오프: 한 툴만 다루는 전용 뷰어는 그 툴 하나에 대해서는 sessionwiki의 어댑터보다 더 툴 특화된 완성도를 갖습니다. sessionwiki의 베팅은 크로스툴 척추에 코드 프로비넌스를 더한 것 &mdash; [오늘 16개 툴](#지원-툴)이고 늘려가는 중이며, 어댑터가 [PR](#어댑터-추가하기)로 가장 도움받는 #1 항목입니다.
+솔직한 트레이드오프: 한 툴만 다루는 전용 뷰어는 그 툴 하나에 대해서는 sessionwiki의 어댑터보다 더 툴 특화된 완성도를 갖습니다. sessionwiki의 베팅은 크로스툴 척추에 코드 프로비넌스를 더한 것 &mdash; [오늘 17개 툴](#지원-툴)이고 늘려가는 중이며, 어댑터가 [PR](#어댑터-추가하기)로 가장 도움받는 #1 항목입니다.
 
 ## 어댑터 추가하기
 

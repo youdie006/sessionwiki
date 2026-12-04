@@ -18,6 +18,9 @@ semantic versioning once it reaches 1.0.
 
 ### Changed
 
+- With DeepSeek Harness the supported-tool count is 17: the banners, the
+  social preview image and both READMEs say so, and the Korean README lists
+  DeepSeek Harness in its table.
 - The README shows the web UI as a four-screen gallery instead of one image
   per section, puts the install commands in one table, and documents `doctor`.
   The `scan` example and the terminal recording show the 0.34.29 output, and
