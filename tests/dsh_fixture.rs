@@ -19,7 +19,7 @@ fn install(home: &Path) -> PathBuf {
     let dir = home.join(relative);
     fs::create_dir_all(&dir).unwrap();
     fs::copy(source, dir.join("session.jsonl")).unwrap();
-    dir.canonicalize().unwrap()
+    sessionwiki::util::canonicalize_as_recorded(&dir).unwrap()
 }
 
 #[test]

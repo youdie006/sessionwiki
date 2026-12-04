@@ -310,7 +310,9 @@ mod tests {
     #[test]
     fn bridge_messages_tools_metadata_and_redaction() {
         let home = tempfile::tempdir().unwrap();
-        let root = home.path().canonicalize().unwrap().join("sessions");
+        let root = crate::util::canonicalize_as_recorded(home.path())
+            .unwrap()
+            .join("sessions");
         std::fs::create_dir(&root).unwrap();
         let path = root.join("sample.json");
         std::fs::write(&path, json!({
@@ -405,7 +407,10 @@ mod tests {
     #[test]
     fn bridge_outcomes_and_paths_survive_folding() {
         let home = tempfile::tempdir().unwrap();
-        let file = home.path().join("record.json");
+        let base = crate::util::canonicalize_as_recorded(home.path()).unwrap();
+        let file = base.join("record.json");
+        let cwd = base.join("project");
+        let external = base.join("external.rs");
         let ids = [
             "completed",
             "failed",
@@ -433,7 +438,7 @@ mod tests {
         })).collect();
         for (id, path) in [
             ("traverse", "../other.rs"),
-            ("absolute", "/else/file.rs"),
+            ("absolute", external.to_str().unwrap()),
             ("duplicate", "src/a.rs"),
         ] {
             calls.push(json!({"id":id,"function":{"name":"write_file","arguments":json!({"path":path}).to_string()}}));
@@ -443,7 +448,7 @@ mod tests {
             ids.iter()
                 .map(|id| json!({"role":"tool","tool_call_id":id,"content":"result"})),
         );
-        let record = json!({"cwd":"/work/project", "messages":messages, "tool_outcomes":{
+        let record = json!({"cwd":cwd, "messages":messages, "tool_outcomes":{
             "completed":{"status":"completed"}, "failed":{"status":"failed"},
             "cancelled":{"status":"cancelled"}, "denied":{"status":"denied"},
             "pending":{"status":"pending"}, "unknown":{"status":"something-new"},
@@ -456,9 +461,12 @@ mod tests {
         assert_eq!(
             session.touched,
             [
-                "/work/project/src/a.rs",
-                "/work/project/../other.rs",
-                "/else/file.rs"
+                cwd.join("src").join("a.rs").to_string_lossy().into_owned(),
+                cwd.join("..")
+                    .join("other.rs")
+                    .to_string_lossy()
+                    .into_owned(),
+                external.to_string_lossy().into_owned(),
             ]
         );
         let summaries: Vec<_> = session
