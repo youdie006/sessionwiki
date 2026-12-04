@@ -130,6 +130,12 @@ impl Adapter for Codex {
         Discovered { files, had_error }
     }
 
+    fn is_subagent_file(&self, path: &Path) -> bool {
+        crate::util::first_line(path)
+            .and_then(|line| serde_json::from_str::<Value>(&line).ok())
+            .is_some_and(|meta| is_subagent_meta(&meta))
+    }
+
     fn parse(&self, path: &Path) -> Result<Session> {
         // Over the byte cap: window (head+tail) instead of dropping the session.
         // Past the cap, the conversation is still read from the middle; only
@@ -789,6 +795,45 @@ fn js_cmd_literal(call: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `scan` counts sessions the way `list` and `stats` do: a rollout whose
+    /// session_meta names a subagent thread is not a session of its own, and
+    /// compressed rollouts are judged the same way.
+    #[test]
+    fn report_counts_subagent_rollouts_apart_from_sessions() {
+        let home = tempfile::tempdir().unwrap();
+        let day = home
+            .path()
+            .join("sessions")
+            .join("2026")
+            .join("01")
+            .join("01");
+        std::fs::create_dir_all(&day).unwrap();
+        let meta = |payload: &str| format!("{{\"type\":\"session_meta\",\"payload\":{payload}}}\n");
+        let write = |name: &str, text: String| std::fs::write(day.join(name), text).unwrap();
+        write("rollout-a-main.jsonl", meta(r#"{"cwd":"/repo"}"#));
+        // Rollouts from before session_meta existed have no payload.
+        write(
+            "rollout-b-legacy.jsonl",
+            "{\"id\":\"b\",\"instructions\":\"\"}\n".into(),
+        );
+        write(
+            "rollout-c-worker.jsonl",
+            meta(r#"{"cwd":"/repo","thread_source":"subagent"}"#),
+        );
+        std::fs::write(
+            day.join("rollout-d-worker.jsonl.zst"),
+            ruzstd::encoding::compress_to_vec(
+                meta(r#"{"cwd":"/repo","source":{"subagent":{"thread_spawn":{"depth":1}}}}"#)
+                    .as_bytes(),
+                ruzstd::encoding::CompressionLevel::Fastest,
+            ),
+        )
+        .unwrap();
+
+        let report = crate::adapters::report(&Codex::in_home(home.path())).unwrap();
+        assert_eq!((report.sessions, report.subagents), (2, 2));
+    }
 
     /// An embedder points one adapter at each Codex install. The adapter must
     /// find that install's rollouts and claim only that install's rows for

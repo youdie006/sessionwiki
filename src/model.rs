@@ -165,7 +165,10 @@ pub struct Session {
 pub struct StoreReport {
     pub tool: &'static str,
     pub root: PathBuf,
-    pub files: usize,
+    /// Sessions, as `list` and `stats` count them.
+    pub sessions: usize,
+    /// Subagent transcripts, which belong to a parent session.
+    pub subagents: usize,
     pub bytes: u64,
     pub oldest: Option<DateTime<Utc>>,
     pub newest: Option<DateTime<Utc>>,

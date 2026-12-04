@@ -20,7 +20,7 @@
 <a href="#멈춘-곳에서-다시-시작하기"><img src="docs/nav/resume.png" height="20" alt="이어가기"></a>
 <a href="#어댑터-추가하기"><img src="docs/nav/add-a-tool.png" height="20" alt="어댑터 추가"></a>
 
-<img src="docs/demo-cli.webp" width="760" alt="터미널 녹화: sessionwiki scan이 세 툴에 걸친 47GB 세션을 보여주고, search가 과거 대화를 키워드로 찾고, resume이 원래 툴에서 다시 엽니다">
+<img src="docs/demo-cli.webp" width="760" alt="터미널 녹화: sessionwiki scan이 다섯 툴에 걸친 73GB 세션을 보여주고, search가 과거 대화를 키워드로 찾고, resume이 원래 툴에서 다시 엽니다">
 
 </div>
 
@@ -29,18 +29,29 @@
 ```console
 $ sessionwiki scan
 TOOL            SESSIONS       SIZE  OLDEST       NEWEST        PATH
-claude-code         1763     1.1 GB  2026-03-27   2026-06-12    ~/.claude/projects
-codex               2340    45.9 GB  2025-08-21   2026-06-12    ~/.codex/sessions
-gemini                50     1.2 MB  2026-04-02   2026-06-10    ~/.gemini/tmp
+claude-code          873    13.5 GB  2026-03-27   2026-12-04    ~/.claude/projects
+codex               2297    59.4 GB  2025-08-21   2026-12-04    ~/.codex/sessions
+gemini                59     1.5 MB  2026-04-02   2026-06-30    ~/.gemini/tmp
+antigravity            8   207.5 KB  2026-06-19   2026-06-30    ~/.gemini/antigravity-cli/brain
+prodex               793     5.7 MB  2026-07-08   2026-12-04    ~/.local/share/prodex
 
-4153 sessions across 3 tools, 47.0 GB on disk.
+4030 session(s) and 13862 subagent transcript(s) across 5 tool(s), 73.0 GB on disk.
 ```
 
-실제 머신 한 대에서 2026년 6월에 잰 결과입니다. 본인 머신에서 돌려보세요 &mdash; 숫자에 보통 놀랍니다. 3주 전에 Claude가 고쳐준 그 CORS 버그 대화도 아직 디스크에 있습니다. 못 찾을 뿐이죠: 툴마다 다른 포맷으로, 다른 폴더에, 쓰는 머신마다 제각각 기록하니까요. 몇 달이면 해결된 문제로 가득한 대화 수천 개가 쌓이는데, 다시 찾아갈 방법이 없습니다.
+실제 머신 한 대에서 2026년 12월 4일에 잰 결과입니다. 하위 에이전트 기록은 세션 수에 넣지 않고 따로 셉니다. 본인 머신에서 돌려보세요 &mdash; 숫자에 보통 놀랍니다. 3주 전에 Claude가 고쳐준 그 CORS 버그 대화도 아직 디스크에 있습니다. 못 찾을 뿐이죠: 툴마다 다른 포맷으로, 다른 폴더에, 쓰는 머신마다 제각각 기록하니까요. 몇 달이면 해결된 문제로 가득한 대화 수천 개가 쌓이는데, 다시 찾아갈 방법이 없습니다.
 
-읽는 게 더 편하면 웹 UI도 있습니다 &mdash; `sessionwiki web`:
+읽는 게 더 편하면 웹 UI도 있습니다. `sessionwiki web`을 실행하면 `127.0.0.1`에서 열립니다:
 
-<img src="docs/demo-web.webp" width="820" alt="sessionwiki 웹 UI: 검색창 실제 타이핑, 태그·resume 명령이 달린 트랜스크립트, 파일 프로비넌스, 태그 필터, 다크 모드">
+<table>
+  <tr>
+    <td width="50%" valign="top"><img src="docs/demo-search.webp" alt="sessionwiki 웹 UI: 검색창에 단어 일부를 입력하자 Codex와 Claude Code의 결과가 함께 나오는 모습"><br><sub>모든 툴을 한 번에 실시간 검색. 단어 일부와 한국어도 찾습니다.</sub></td>
+    <td width="50%" valign="top"><img src="docs/demo-trace.webp" alt="세션이 건드린 파일이 칩으로 표시되고, 그중 한 파일을 건드린 다른 세션들이 나오는 모습"><br><sub>세션이 건드린 파일이 칩으로 보여요. 누르면 그 파일을 건드린 세션이 모두 나옵니다.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><img src="docs/demo-open.webp" alt="웹 UI에서 세션을 연 모습: 태그, 파일, 원래 툴에서 다시 여는 명령, 그 아래 트랜스크립트"><br><sub>세션을 열면 태그, 파일, 원래 툴에서 다시 여는 명령, 대화 내용이 차례로 나옵니다.</sub></td>
+    <td width="50%" valign="top"><img src="docs/demo-tags.webp" alt="웹 UI에서 세션 목록을 태그 하나로 거르는 모습"><br><sub>태그 하나로 거른 세션 목록.</sub></td>
+  </tr>
+</table>
 
 ## 무엇을 할 수 있나
 
@@ -56,33 +67,34 @@ gemini                50     1.2 MB  2026-04-02   2026-06-10    ~/.gemini/tmp
 
 ## 설치
 
-**Homebrew** (macOS / Linux):
+| 패키지 매니저 | 명령 | 지원 OS |
+|---|---|---|
+| npm | `npm i -g @youdie006/sessionwiki` | macOS, Linux, Windows |
+| Homebrew | `brew install youdie006/tap/sessionwiki` | macOS, Linux |
+| Cargo | `cargo install sessionwiki` | Rust stable이 빌드되는 곳 어디나 |
 
-```console
-brew install youdie006/tap/sessionwiki
-```
+macOS에서는 npm을 권합니다. npm은 바이너리를 제자리에서 업그레이드하고, 모든 릴리스가 같은 서명으로 나갑니다. 그래서 macOS가 문서나 데스크톱 폴더 접근을 한 번 물어보면, 업그레이드한 뒤에도 그 허락이 유지됩니다. Homebrew는 버전마다 다른 경로에 설치하기 때문에 macOS가 다시 물어봅니다.
 
-**빌드된 바이너리** (툴체인 불필요). macOS / Linux / WSL:
+<details>
+<summary><b>패키지 매니저 없이 빌드된 바이너리로 설치</b></summary>
+<br>
+
+macOS / Linux / WSL:
 
 ```console
 curl -sSL https://raw.githubusercontent.com/youdie006/sessionwiki/main/scripts/install.sh | sh
 ```
 
-**Windows** (네이티브 PowerShell):
+Windows (네이티브 PowerShell):
 
 ```powershell
 irm https://raw.githubusercontent.com/youdie006/sessionwiki/main/scripts/install.ps1 | iex
 ```
 
-각 스크립트가 플랫폼에 맞는 아카이브를 [최신 릴리스](https://github.com/youdie006/sessionwiki/releases/latest)에서 받아 체크섬을 검증하고 바이너리를 설치합니다(`~/.local/bin`, Windows는 `%LOCALAPPDATA%\Programs\sessionwiki`). **WSL은 리눅스**이므로 위 셸 한 줄을 쓰면 됩니다 &mdash; 리눅스 바이너리가 설치되고 WSL 홈의 세션 저장소를 읽습니다.
+각 스크립트가 플랫폼에 맞는 아카이브를 [최신 릴리스](https://github.com/youdie006/sessionwiki/releases/latest)에서 받아 체크섬을 검증하고 바이너리를 설치합니다(`~/.local/bin`, Windows는 `%LOCALAPPDATA%\Programs\sessionwiki`). **WSL은 리눅스**이므로 위 셸 한 줄을 쓰면 됩니다. 리눅스 바이너리가 설치되고 WSL 홈의 세션 저장소를 읽습니다.
+</details>
 
-**Rust(stable)** 가 있다면:
-
-```console
-cargo install sessionwiki
-```
-
-어느 쪽이든 런타임 의존성 없는 단일 바이너리입니다.
+어떤 방법이든 런타임 의존성 없는 바이너리 하나가 설치됩니다.
 
 ### Claude Code 플러그인 (장기 기억)
 
@@ -139,7 +151,9 @@ sessionwiki web                 # 또는 로컬 웹 UI로 전부 둘러보기
 |---|---|
 | `scan` | 이 머신의 세션 저장소를 발견. 파일시스템만 훑으므로 즉시 끝납니다. |
 | `list` | 모든 툴의 최근 세션을 한 타임라인으로. `--tool codex`, `--project api`, `--tag spike`, `-n 50`, `--all`(서브에이전트 트랜스크립트 포함). |
-| `search <검색어>` | 모든 툴의 모든 메시지를 전문 검색. 최소 3글자. |
+| `search <검색어>` | 모든 툴의 모든 메시지를 전문 검색. 검색어는 한 메시지 안에서 AND로 묶이고, 큰따옴표는 구문을 뜻합니다. `--role user,assistant`로 툴 출력을 빼고 대화만 검색. 매칭 방식은 설정된 토크나이저를 따릅니다(`tokenizer`). |
+| `tokenizer [SPEC]` | 현재 FTS5 토크나이저를 보거나, 바꾸고 검색 인덱스만 다시 만듭니다. 기본값 `trigram`은 부분 문자열과 한중일 문자에 강하고, `unicode61`은 단어 단위로 찾습니다. |
+| `tool-output [MODE]` | 툴 실행 결과 전체를 인덱스에 보관할지 보거나 바꿉니다. 기본값은 `summary`이고, `sessionwiki tool-output full`로 바꾸면 결과당 최대 8 KB를 비밀값을 가린 채 보관합니다. |
 | `recall <검색어>` | 검색하고, 매치를 나열하고, 1순위를 한 명령으로 브리핑 &mdash; 과거 세션으로 가장 빠르게 복귀하는 길. `--tool`, `--project`, `-n`, `--json`(에이전트용). |
 | `show <id>` | 세션 하나를 읽기 좋은 트랜스크립트로. `--full`은 툴 호출 전체 표시, `--json`은 파싱 결과 출력, `--outline`은 다이제스트(내가 던진 질문 전부 + 어떻게 끝났는지). |
 | `summarize [id]` | **본인 LLM CLI**(기본 `claude -p`, `--cmd`/`SESSIONWIKI_SUMMARIZER`로 교체)로 1~2문장 시놉시스를 생성해 인덱스에 캐시하고 `show`·`--outline`·웹 사이드바에 표시. id 없이 실행하면 최근 `--recent N`개 일괄 처리. |
@@ -148,6 +162,7 @@ sessionwiki web                 # 또는 로컬 웹 UI로 전부 둘러보기
 | `brief <id>` | 세션을 마크다운 브리핑으로 출력(긴 세션은 머리·꼬리만, 중간 생략) &mdash; 어느 툴로든, 툴을 바꿔서도 컨텍스트를 들고 갈 수 있습니다. `--max-chars`, `--tools`. |
 | `web` | `127.0.0.1:7575` 로컬 뷰어: 날짜별 세션 목록, 하이라이트 스니펫 실시간 검색, 목차·태그·관련 세션이 달린 트랜스크립트, resume 명령, 라이트/다크, UI 자동 현지화(ko/en/ja/zh). 기존 인덱스를 읽고 `web --sync`로 먼저 갱신. localhost 밖으로 절대 나가지 않습니다. |
 | `sync [--tool]` | 인덱스를 직접 빌드/갱신. 아래 `--no-sync`와 함께 쓰면 쿼리가 저장소 순회를 건너뜁니다. cron으로 인덱스를 미리 데워둘 때 유용. |
+| `doctor` | 이 머신의 설정 점검: 어떤 세션 저장소가 있는지, 인덱스 상태, 설치된 버전. 스크립트용 `--json`. |
 
 모든 쿼리 명령(`search`, `list`, `recall`, `show`, `brief`, `resume`, `trace`)은 `--no-sync`를 받습니다 &mdash; 저장소를 다시 훑지 않고 이미 빌드된 인덱스만 조회하는 빠른 경로로, 다른 무언가(예: `sessionwiki sync`를 도는 cron)가 인덱스를 최신으로 유지할 때 씁니다.
 
@@ -235,12 +250,13 @@ flowchart LR
     subgraph stores["이미 디스크에 있는 것"]
         A["~/.claude/projects"]
         B["~/.codex/sessions"]
-        C["~/.gemini/tmp"]
+        C["OpenCode, Gemini, Kimi,<br>Cline, aider 등"]
     end
-    A & B & C --> AD["어댑터<br>(툴당 작은 파일 하나)"]
-    AD --> IDX[("SQLite FTS5 인덱스<br>trigram 토크나이저")]
-    IDX --> CLI["CLI<br>scan / list / search / show<br>summarize / resume / brief"]
+    A & B & C --> AD["어댑터<br>툴마다 하나<br>16개 툴"]
+    AD --> IDX[("SQLite FTS5<br>인덱스<br>비밀값 가림<br>지워진 세션 보존")]
+    IDX --> CLI["CLI<br>search / trace<br>blame / show<br>resume / brief"]
     IDX --> WEB["웹 뷰어<br>127.0.0.1 전용"]
+    IDX --> MCP["MCP 서버<br>stdio, 읽기 전용"]
 ```
 
 - `scan`은 파일시스템만 훑고 인덱스를 건드리지 않습니다.
@@ -251,6 +267,8 @@ flowchart LR
 ## 프라이버시
 
 세션에는 코드와 대화가 들어 있으니 기준은 단순합니다: 네트워크 호출 없음, 텔레메트리 없음, 인덱스는 로컬 저장, 원본은 읽기 전용. 코드가 작아서 grep 한 번이면 직접 확인할 수 있습니다.
+
+인덱스는 원본 세션보다 오래 남을 수 있어서, API 키나 토큰처럼 알아볼 수 있는 비밀값은 저장 전에 `[redacted:<종류>]`로 바꿉니다. 오탐을 피하는 쪽으로 패턴을 잡았기 때문에, 흔치 않은 형식의 토큰은 걸러지지 않을 수 있습니다.
 
 ## 지원 툴
 
@@ -297,27 +315,26 @@ AI 세션 기록 탐색은 이미 활발한 분야입니다. 아래 도구들은
 
 ## 어댑터 추가하기
 
-당신의 에이전트가 세션을 디스크에 남긴다면, sessionwiki에 들어올 자격이 있습니다. 어댑터는 메서드 4개를 구현한 작은 Rust 파일 하나입니다:
+당신의 에이전트가 세션을 디스크에 남긴다면, sessionwiki에 들어올 자격이 있습니다. 어댑터는 필수 메서드 4개를 구현한 Rust 파일 하나입니다:
 
 ```rust
 pub trait Adapter {
-    fn name(&self) -> &'static str;               // "my-tool"
-    fn root(&self) -> Option<PathBuf>;            // 세션이 있는 곳
-    fn discover(&self) -> Vec<PathBuf>;           // 모든 세션 파일
+    fn name(&self) -> &'static str;                  // "my-tool"
+    fn root(&self) -> Option<PathBuf>;               // 세션이 있는 곳
+    fn discover(&self) -> Discovered;                // 모든 세션 파일
     fn parse(&self, path: &Path) -> Result<Session>; // 관대하게; 깨진 줄은 건너뛰기
 }
 ```
 
-가장 작은 예시는 [`src/adapters/gemini.rs`](src/adapters/gemini.rs)(약 100줄)입니다. [`src/adapters/mod.rs`](src/adapters/mod.rs)에 등록하고 PR을 열어주세요. 파서는 깨진 입력에 절대 패닉하면 안 됩니다 &mdash; 세션 포맷은 툴 버전에 따라 변하므로, 방어적으로 파싱하고 읽을 수 있는 만큼만 반환하세요.
+나머지 메서드에는 기본 구현이 있습니다. 세션을 데이터베이스 하나에 모아 두는 툴은 대신 `store`와 `parse_key`를 구현합니다. 간결한 예시는 [`src/adapters/gptme.rs`](src/adapters/gptme.rs)입니다. [`src/adapters/mod.rs`](src/adapters/mod.rs)에 등록하고 PR을 열어주세요. 파서는 깨진 입력에 절대 패닉하면 안 됩니다 &mdash; 세션 포맷은 툴 버전에 따라 변하므로, 방어적으로 파싱하고 읽을 수 있는 만큼만 반환하세요.
 
 ## 로드맵
 
 - 더 많은 어댑터 &mdash; Cursor, Zed 등. PR로 가장 도움받는 부분([어댑터 추가하기](#어댑터-추가하기))
 - `merge` &mdash; 여러 머신의 인덱스를 하나로 병합
 - `clean` &mdash; 거대한 옛 세션 저장소의 디스크 안전 회수
-- 플랫폼별 빌드 바이너리 배포
 
-최근 출시: [프로비넌스](#코드를-만든-세션으로-거슬러-가기)(`trace`/`files`)와 [아카이브 모드](#아무것도-잃지-않기-아카이브-모드).
+최근 출시: Antigravity, Grok Build, Muse Code, Kimi Code 지원(0.34.28), 다시 연결하지 않아도 업그레이드된 바이너리로 넘어가는 MCP 서버(0.34.27), 하위 에이전트 기록을 세션과 따로 세는 `scan`(0.34.29).
 
 ## 기여
 

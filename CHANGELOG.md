@@ -17,16 +17,38 @@ semantic versioning once it reaches 1.0.
 
 ### Changed
 
+- The README shows the web UI as a four-screen gallery instead of one image
+  per section, puts the install commands in one table, and documents `doctor`.
+  The `scan` example and the terminal recording show the 0.34.29 output, and
+  the adapter example uses the current `discover` signature. The Korean README
+  gains the npm install and the `tokenizer`, `tool-output` and `doctor`
+  commands, and no longer links an image that does not exist.
+
+## [0.34.29] - 2026-12-04
+
+### Changed
+
 - The README banners and the social preview image said 11 supported tools;
   they now say 16, matching the Supported tools table. The example `scan`
   output and the archive size ratio in the README are now marked as June 2026
   measurements, since both have changed on the same machine since.
+
+### Fixed
+
+- `scan` counted every subagent transcript as a session: 11,530 Claude Code
+  "sessions" on a machine whose index holds under a thousand, and every Codex
+  subagent rollout as well. Its SESSIONS column now counts sessions the way
+  `list` and `stats` do, and the summary line reports subagent transcripts
+  separately. Compressed Codex rollouts are judged by their first line too.
 
 ### Maintenance
 
 - CI now builds, lints and tests on macOS as well as Linux. macOS-only test
   failures used to surface only in the manual pre-release run on a Mac, as the
   five fixed in #149 did.
+- The npm package declares its MCP Registry name,
+  `io.github.youdie006/sessionwiki`, so the server can be published to the
+  official MCP Registry.
 
 ## [0.34.28] - 2026-12-03
 
