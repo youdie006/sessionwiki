@@ -108,14 +108,15 @@ pub fn scan() -> Result<()> {
             "TOOL", "SESSIONS", "SIZE", "OLDEST", "NEWEST", "PATH"
         ))
     );
-    let (mut files, mut bytes) = (0usize, 0u64);
+    let (mut sessions, mut subagents, mut bytes) = (0usize, 0usize, 0u64);
     for r in &reports {
-        files += r.files;
+        sessions += r.sessions;
+        subagents += r.subagents;
         bytes += r.bytes;
         println!(
             "{:<14} {:>9} {:>10}  {:<12} {:<12}  {}",
             cyan(r.tool),
-            r.files,
+            r.sessions,
             human_size(r.bytes),
             r.oldest
                 .map(|t| t.format("%Y-%m-%d").to_string())
@@ -126,12 +127,19 @@ pub fn scan() -> Result<()> {
             dim(&r.root.display().to_string()),
         );
     }
+    // Subagent transcripts belong to a parent session; count them apart, as
+    // `list` and `stats` do.
+    let counted = if subagents > 0 {
+        format!("{sessions} session(s) and {subagents} subagent transcript(s)")
+    } else {
+        format!("{sessions} session(s)")
+    };
     println!();
     println!(
         "{}",
         bold(&format!(
-            "{} session(s) across {} tool(s), {} on disk.",
-            files,
+            "{} across {} tool(s), {} on disk.",
+            counted,
             reports.len(),
             human_size(bytes)
         ))

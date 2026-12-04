@@ -37,7 +37,7 @@ fn grok_bounded_sync_uses_file_dates_and_reports_real_time_spans() {
     write_session(home, "recent", CUTOFF + 60);
     let adapter: Box<dyn Adapter> = Box::new(GrokBuild::in_home(home));
     let report = crate::adapters::report(adapter.as_ref()).unwrap();
-    assert_eq!(report.files, 2);
+    assert_eq!(report.sessions, 2);
     assert_eq!(report.oldest.unwrap().timestamp(), CUTOFF - 86_400);
     assert_eq!(report.newest.unwrap().timestamp(), CUTOFF + 60);
 

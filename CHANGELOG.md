@@ -13,6 +13,14 @@ semantic versioning once it reaches 1.0.
   output and the archive size ratio in the README are now marked as June 2026
   measurements, since both have changed on the same machine since.
 
+### Fixed
+
+- `scan` counted every subagent transcript as a session: 11,530 Claude Code
+  "sessions" on a machine whose index holds under a thousand, and every Codex
+  subagent rollout as well. Its SESSIONS column now counts sessions the way
+  `list` and `stats` do, and the summary line reports subagent transcripts
+  separately. Compressed Codex rollouts are judged by their first line too.
+
 ### Maintenance
 
 - CI now builds, lints and tests on macOS as well as Linux. macOS-only test

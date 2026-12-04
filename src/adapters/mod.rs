@@ -109,6 +109,11 @@ pub trait Adapter {
     /// Parse one session file. Must never panic on malformed input;
     /// skip bad lines and return what could be read.
     fn parse(&self, path: &Path) -> Result<Session>;
+    /// Whether a discovered file is a subagent transcript, judged without a
+    /// full parse, so `scan` counts sessions the way `list` and `stats` do.
+    fn is_subagent_file(&self, _path: &Path) -> bool {
+        false
+    }
     /// A shared store (many sessions in one database) for tools that do not use
     /// one file per session. When `Some`, the indexer uses it instead of
     /// `discover`/`parse`. Default `None` = ordinary file-per-session adapter.
@@ -251,7 +256,8 @@ pub fn report(adapter: &dyn Adapter) -> Option<StoreReport> {
         return Some(StoreReport {
             tool: adapter.name(),
             root,
-            files: store.keys.len(),
+            sessions: store.keys.len(),
+            subagents: 0,
             bytes,
             oldest,
             newest,
@@ -264,10 +270,14 @@ pub fn report(adapter: &dyn Adapter) -> Option<StoreReport> {
     let mut bytes: u64 = 0;
     let mut oldest: Option<DateTime<Utc>> = None;
     let mut newest: Option<DateTime<Utc>> = None;
-    let mut count = 0usize;
+    let (mut sessions, mut subagents) = (0usize, 0usize);
     for f in &files {
         let Ok(meta) = f.metadata() else { continue };
-        count += 1;
+        if adapter.is_subagent_file(f) {
+            subagents += 1;
+        } else {
+            sessions += 1;
+        }
         bytes += meta.len();
         if let Ok(modified) = meta.modified() {
             let t: DateTime<Utc> = modified.into();
@@ -279,13 +289,14 @@ pub fn report(adapter: &dyn Adapter) -> Option<StoreReport> {
             }
         }
     }
-    if count == 0 {
+    if sessions + subagents == 0 {
         return None; // root exists but holds no session files
     }
     Some(StoreReport {
         tool: adapter.name(),
         root,
-        files: count,
+        sessions,
+        subagents,
         bytes,
         oldest,
         newest,
