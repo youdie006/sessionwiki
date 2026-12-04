@@ -84,6 +84,10 @@ impl Adapter for ClaudeCode {
         Discovered { files, had_error }
     }
 
+    fn is_subagent_file(&self, path: &Path) -> bool {
+        path.components().any(|c| c.as_os_str() == "subagents")
+    }
+
     fn parse(&self, path: &Path) -> Result<Session> {
         // A session over the byte cap is WINDOWED (head+tail) rather than
         // dropped, so the biggest sessions - the ones most worth referencing -
@@ -565,6 +569,25 @@ mod tests {
     /// An embedder points one adapter at each Claude Code install. The adapter
     /// must find that install's transcripts and claim only that install's rows
     /// for deletion reconciliation.
+    /// `scan` counts sessions the way `list` and `stats` do: a subagent
+    /// transcript belongs to its parent session.
+    #[test]
+    fn report_counts_subagent_transcripts_apart_from_sessions() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("projects").join("-repo");
+        let id = "11111111-2222-3333-4444-555555555555";
+        let subagents = project.join(id).join("subagents");
+        std::fs::create_dir_all(&subagents).unwrap();
+        let line = "{\"type\":\"user\",\"cwd\":\"/repo\"}\n";
+        std::fs::write(project.join(format!("{id}.jsonl")), line).unwrap();
+        for name in ["agent-a1.jsonl", "agent-a2.jsonl"] {
+            std::fs::write(subagents.join(name), line).unwrap();
+        }
+
+        let report = crate::adapters::report(&ClaudeCode::in_home(home.path())).unwrap();
+        assert_eq!((report.sessions, report.subagents), (1, 2));
+    }
+
     #[test]
     fn in_home_discovers_that_installs_sessions_and_scopes_reconciliation() {
         let home = tempfile::tempdir().unwrap();

@@ -419,6 +419,23 @@ fn read_lines(mut reader: impl BufRead, mut f: impl FnMut(&str)) -> io::Result<(
     }
 }
 
+/// The first line of a session file, plain or zstd-compressed, read without
+/// the rest of the file. `None` when it cannot be read or decoded.
+pub fn first_line(path: &Path) -> Option<String> {
+    const CAP: u64 = 1 << 20;
+    let source = BufReader::new(File::open(path).ok()?);
+    let reader: Box<dyn Read> = if is_zstd(path) {
+        zstd_reader(path, source, false).ok()?
+    } else {
+        Box::new(source)
+    };
+    let mut line = Vec::new();
+    BufReader::new(reader.take(CAP))
+        .read_until(b'\n', &mut line)
+        .ok()?;
+    String::from_utf8(line).ok()
+}
+
 fn is_zstd(path: &Path) -> bool {
     path.extension()
         .is_some_and(|ext| ext == "zst" || ext == "zstd")
