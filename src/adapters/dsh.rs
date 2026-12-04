@@ -423,7 +423,7 @@ mod tests {
             "missing",
         ];
         let paths = [
-            "src/./a.rs",
+            "./src/./a.rs",
             "bad.rs",
             "bad.rs",
             "bad.rs",

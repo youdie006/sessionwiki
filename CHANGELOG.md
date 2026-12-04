@@ -13,7 +13,8 @@ semantic versioning once it reaches 1.0.
   as one session; file edits count after a successful tool result. Embedders
   can select a profile with `Dsh::in_home`. This adds indexing and search,
   not native resume support. Bridge file paths are resolved against the recorded
-  working directory, and non-completed tool outcomes are reported as errors.
+  working directory, and non-completed tool outcomes are reported as errors
+  (#153, thanks @jbellis).
 
 ### Changed
 
