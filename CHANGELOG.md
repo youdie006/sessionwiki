@@ -6,6 +6,13 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+### Changed
+
+- The README banners and the social preview image said 11 supported tools;
+  they now say 16, matching the Supported tools table. The example `scan`
+  output and the archive size ratio in the README are now marked as June 2026
+  measurements, since both have changed on the same machine since.
+
 ### Maintenance
 
 - CI now builds, lints and tests on macOS as well as Linux. macOS-only test

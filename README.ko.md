@@ -2,7 +2,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/youdie006/sessionwiki/main/docs/banner-ko-dark.png">
-  <img src="docs/banner-ko.png" alt="sessionwiki — 지금까지의 모든 AI 코딩 세션: 검색·연결·이어가기, AI 코딩 도구 11종. 100% 로컬.">
+  <img src="docs/banner-ko.png" alt="sessionwiki — 지금까지의 모든 AI 코딩 세션: 검색·연결·이어가기, AI 코딩 도구 16종. 100% 로컬.">
 </picture>
 
 <a href="https://github.com/youdie006/sessionwiki/actions/workflows/ci.yml"><img src="https://github.com/youdie006/sessionwiki/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
@@ -36,7 +36,7 @@ gemini                50     1.2 MB  2026-04-02   2026-06-10    ~/.gemini/tmp
 4153 sessions across 3 tools, 47.0 GB on disk.
 ```
 
-실제 머신 한 대의 결과입니다. 본인 머신에서 돌려보세요 &mdash; 숫자에 보통 놀랍니다. 3주 전에 Claude가 고쳐준 그 CORS 버그 대화도 아직 디스크에 있습니다. 못 찾을 뿐이죠: 툴마다 다른 포맷으로, 다른 폴더에, 쓰는 머신마다 제각각 기록하니까요. 몇 달이면 해결된 문제로 가득한 대화 수천 개가 쌓이는데, 다시 찾아갈 방법이 없습니다.
+실제 머신 한 대에서 2026년 6월에 잰 결과입니다. 본인 머신에서 돌려보세요 &mdash; 숫자에 보통 놀랍니다. 3주 전에 Claude가 고쳐준 그 CORS 버그 대화도 아직 디스크에 있습니다. 못 찾을 뿐이죠: 툴마다 다른 포맷으로, 다른 폴더에, 쓰는 머신마다 제각각 기록하니까요. 몇 달이면 해결된 문제로 가득한 대화 수천 개가 쌓이는데, 다시 찾아갈 방법이 없습니다.
 
 읽는 게 더 편하면 웹 UI도 있습니다 &mdash; `sessionwiki web`:
 
