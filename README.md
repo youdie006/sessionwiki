@@ -20,7 +20,7 @@
 <a href="#pick-up-where-you-left-off"><img src="docs/nav/resume.png" height="20" alt="Resume"></a>
 <a href="#adding-an-adapter"><img src="docs/nav/add-a-tool.png" height="20" alt="Add a tool"></a>
 
-<img src="docs/demo-cli.webp" width="780" alt="Terminal recording: sessionwiki scans 47 GB of sessions across three tools, searches every message at once, jumps to related sessions, tags them, and resumes one in its original tool">
+<img src="docs/demo-cli.webp" width="780" alt="Terminal recording: sessionwiki scans 73 GB of sessions across five tools, searches every message at once, jumps to related sessions, tags them, and resumes one in its original tool">
 
 </div>
 
@@ -29,14 +29,16 @@
 ```console
 $ sessionwiki scan
 TOOL            SESSIONS       SIZE  OLDEST       NEWEST        PATH
-claude-code         1763     1.1 GB  2026-03-27   2026-06-12    ~/.claude/projects
-codex               2340    45.9 GB  2025-08-21   2026-06-12    ~/.codex/sessions
-gemini                50     1.2 MB  2026-04-02   2026-06-10    ~/.gemini/tmp
+claude-code          873    13.5 GB  2026-03-27   2026-12-04    ~/.claude/projects
+codex               2297    59.4 GB  2025-08-21   2026-12-04    ~/.codex/sessions
+gemini                59     1.5 MB  2026-04-02   2026-06-30    ~/.gemini/tmp
+antigravity            8   207.5 KB  2026-06-19   2026-06-30    ~/.gemini/antigravity-cli/brain
+prodex               793     5.7 MB  2026-07-08   2026-12-04    ~/.local/share/prodex
 
-4153 sessions across 3 tools, 47.0 GB on disk.
+4030 session(s) and 13862 subagent transcript(s) across 5 tool(s), 73.0 GB on disk.
 ```
 
-That is one real machine, measured in June 2026. Run it on yours &mdash; the number is usually a surprise. That conversation where Claude fixed your CORS bug three weeks ago is still on your disk, you just can't find it: each tool writes its sessions in its own format and folder, on every machine you use, and after a few months that is thousands of solved problems with no way back to any of them.
+That is one real machine, measured on 2026-12-04. Run it on yours &mdash; the number is usually a surprise. That conversation where Claude fixed your CORS bug three weeks ago is still on your disk, you just can't find it: each tool writes its sessions in its own format and folder, on every machine you use, and after a few months that is thousands of solved problems with no way back to any of them.
 
 ## What you can do with it
 
@@ -47,37 +49,43 @@ That is one real machine, measured in June 2026. Run it on yours &mdash; the num
 - **Search** every message of every tool at once &mdash; substring + CJK, zero setup.
 - **Curate** &mdash; tag, note, jump to [related](#session-engineering) sessions, and see where your agent time goes.
 
-And a web UI for reading and browsing, not just grepping &mdash; live search, rendered transcripts, and each session's files as clickable provenance chips. `sessionwiki web`:
+And a web UI for reading and browsing, not just grepping. `sessionwiki web` serves it on `127.0.0.1`:
 
-<img src="docs/demo-search.webp" width="820" alt="The sessionwiki web UI: typing a partial word into the search and seeing matches from Codex and Claude Code at once">
+<table>
+  <tr>
+    <td width="50%" valign="top"><img src="docs/demo-search.webp" alt="The sessionwiki web UI: typing a partial word into the search and seeing matches from Codex and Claude Code at once"><br><sub>Live search across every tool. Partial words and CJK match.</sub></td>
+    <td width="50%" valign="top"><img src="docs/demo-trace.webp" alt="A session's files listed as provenance chips, and the sessions that touched one of those files"><br><sub>A session's files as chips. Click one for every session that touched it.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top"><img src="docs/demo-open.webp" alt="Opening a session in the web UI: its tags, its files, the command that resumes it in the original tool, and the transcript rendered underneath"><br><sub>An open session: tags, files, the command that resumes it, then the transcript.</sub></td>
+    <td width="50%" valign="top"><img src="docs/demo-tags.webp" alt="Filtering the session list down to a single tag in the web UI"><br><sub>The session list filtered down to one tag.</sub></td>
+  </tr>
+</table>
 
 ## Install
 
-**npm** (macOS / Linux / Windows; you likely have Node already if you use
-Claude Code or Codex):
+| Package manager | Command | Runs on |
+|---|---|---|
+| npm | `npm i -g @youdie006/sessionwiki` | macOS, Linux, Windows |
+| Homebrew | `brew install youdie006/tap/sessionwiki` | macOS, Linux |
+| Cargo | `cargo install sessionwiki` | anywhere Rust stable builds |
 
-```console
-npm i -g @youdie006/sessionwiki
-```
+On macOS, prefer npm. It upgrades the binary in place, and every release is
+signed with the same identity, so when macOS asks once to let sessionwiki read
+Documents or Desktop, the answer holds after upgrades. Homebrew installs each
+version under a new path, so macOS asks again.
 
-On macOS this is the install to prefer: npm upgrades the binary in place, and
-the binary is signed with one stable identity, so when macOS asks once to let
-sessionwiki read Documents or Desktop, that answer still holds after upgrades.
-Homebrew installs each version under a new path, so macOS asks again.
+<details>
+<summary><b>Prebuilt binary without a package manager</b></summary>
+<br>
 
-**Homebrew** (macOS / Linux):
-
-```console
-brew install youdie006/tap/sessionwiki
-```
-
-**Prebuilt binary** (no toolchain needed). macOS / Linux / WSL:
+macOS / Linux / WSL:
 
 ```console
 curl -sSL https://raw.githubusercontent.com/youdie006/sessionwiki/main/scripts/install.sh | sh
 ```
 
-**Windows** (native PowerShell):
+Windows (native PowerShell):
 
 ```powershell
 irm https://raw.githubusercontent.com/youdie006/sessionwiki/main/scripts/install.ps1 | iex
@@ -86,17 +94,12 @@ irm https://raw.githubusercontent.com/youdie006/sessionwiki/main/scripts/install
 Each script downloads the right archive for your platform from the
 [latest release](https://github.com/youdie006/sessionwiki/releases/latest),
 verifies its checksum, and installs the binary (`~/.local/bin`, or
-`%LOCALAPPDATA%\Programs\sessionwiki` on Windows). **WSL is Linux** &mdash; use
-the shell one-liner above; it installs the Linux binary and reads the session
+`%LOCALAPPDATA%\Programs\sessionwiki` on Windows). **WSL is Linux**: use
+the shell one-liner, which installs the Linux binary and reads the session
 stores in your WSL home.
+</details>
 
-**With Rust** (stable):
-
-```console
-cargo install sessionwiki
-```
-
-Either way it is a single binary with no runtime dependencies.
+Every route installs one binary with no runtime dependencies.
 
 ### Claude Code plugin (long-term memory)
 
@@ -166,8 +169,13 @@ GB). After that, updates are incremental and take seconds.
 | `brief <id>` | Emit the session as a markdown briefing (head and tail, middle omitted) with compact tool summaries. `--tools` appends bounded tool output from the live file or index; `--max-chars` sets the briefing budget. |
 | `web` | Local viewer on `127.0.0.1:7575`: day-grouped sessions, live search with highlighted snippets, rendered transcripts with outlines/tags/related, resume commands, light/dark, UI auto-localized (en/ko/ja/zh). Reads the existing index; `web --sync` refreshes first. Never leaves localhost. |
 | `sync [--tool]` | Build or refresh the index on demand. Pair with `--no-sync` (below) so queries skip the store walk. Handy from a cron to keep the index warm. |
+| `doctor` | Check this machine's setup: which session stores exist, the index's health, and the installed version. `--json` for scripts. |
 
 Every query command (`search`, `list`, `recall`, `show`, `brief`, `resume`, `trace`) takes `--no-sync` to query the already-built index without re-walking the stores &mdash; the fast path when something else (e.g. a cron running `sessionwiki sync`) keeps the index current.
+
+<details>
+<summary><b>Search tokenizer and stored tool output</b></summary>
+<br>
 
 Search uses the `trigram` tokenizer by default, which finds substrings and works
 well for CJK text. Under `trigram`, a quoted phrase includes its whitespace
@@ -195,14 +203,13 @@ with `VACUUM`. Switching back to `full` marks live sessions for re-parsing on
 the next sync. This per-index setting lets embedders that share the index avoid
 storing full output. Embedders can read or set it with `index::tool_output_mode`
 and `index::set_tool_output_mode`.
+</details>
 
 ### Session engineering
 
 A session is a unit of context, and once you have hundreds they need curating
 and managing &mdash; not just searching. These commands turn the flat archive into
 a navigable, maintained one. They read the index, so they are instant.
-
-<img src="docs/demo-tags.webp" width="820" alt="Filtering the session list down to a single tag in the web UI">
 
 | Command | What it does |
 |---|---|
@@ -223,8 +230,6 @@ AI writes most of the code now, so the question is no longer "who wrote this
 line" but "which conversation produced it, and why." sessionwiki reads the file
 edits out of each session's tool calls &mdash; Claude's `Edit`/`Write`, Codex's
 `apply_patch` &mdash; and links every session to the files it changed.
-
-<img src="docs/demo-trace.webp" width="820" alt="A session's files listed as provenance chips, and the sessions that touched one of those files">
 
 ```console
 $ sessionwiki trace src/middleware/mod.rs
@@ -269,7 +274,7 @@ summary lines). In the default `summary` mode it keeps no full tool results;
 failed calls include their first output line in the compact summary. Use
 `sessionwiki tool-output full` to retain up to 8 KB of redacted tool output per
 result in a separate, non-searchable column. The index is far
-smaller than the raw stores &mdash; roughly 7&times; on the machine above in June 2026 (47 GB
+smaller than the raw stores &mdash; roughly 7&times; on the author's machine in June 2026 (47 GB
 &rarr; ~7 GB). Delete the old raw sessions to free the space and `search`,
 `trace`, `brief`, and reading still work from the index. The tradeoff: an
 archived session is the distilled transcript, not the byte-exact original &mdash;
@@ -281,8 +286,6 @@ output than earlier versions, which kept up to 500 characters per result; choose
 ## Pick up where you left off
 
 Finding an old session is half the point; the other half is continuing it.
-
-<img src="docs/demo-open.webp" width="820" alt="Opening a session in the web UI: its tags, its files, the command that resumes it in the original tool, and the transcript rendered underneath">
 
 ```console
 $ sessionwiki search "rate limiter"
@@ -320,12 +323,13 @@ flowchart LR
     subgraph stores["Already on your disk"]
         A["~/.claude/projects"]
         B["~/.codex/sessions"]
-        C["~/.gemini/tmp"]
+        C["OpenCode, Gemini, Kimi,<br>Cline, aider, and more"]
     end
-    A & B & C --> AD["adapters<br>(one small file per tool)"]
-    AD --> IDX[("SQLite FTS5 index<br>trigram by default; configurable")]
-    IDX --> CLI["CLI<br>scan / list / search / show<br>summarize / resume / brief"]
+    A & B & C --> AD["adapters<br>one per tool<br>16 tools"]
+    AD --> IDX[("SQLite FTS5 index<br>secrets redacted<br>deleted sessions kept")]
+    IDX --> CLI["CLI<br>search / trace<br>blame / show<br>resume / brief"]
     IDX --> WEB["web viewer<br>127.0.0.1 only"]
+    IDX --> MCP["MCP server<br>stdio, read-only"]
 ```
 
 - `scan` walks the filesystem and reports; it touches no index.
@@ -342,8 +346,8 @@ flowchart LR
 <summary><b>FAQ: why not just grep the session folders?</b></summary>
 <br>
 
-You can, but the files are JSONL event streams with escaped text in three
-different schemas. grep gives you raw matching lines out of context; the
+You can, but the files are JSONL event streams with escaped text, in a
+different schema for each tool. grep gives you raw matching lines out of context; the
 trigram index gives ranked results with snippets in milliseconds, joined to
 session metadata, including nested subagent transcripts, across all tools at
 once &mdash; and the id it returns plugs straight into `show`, `resume`, and `brief`.
@@ -356,6 +360,11 @@ single network call in the codebase** (small enough to verify with one grep), no
 telemetry, no accounts. The index is local; originals are opened read-only. The
 one feature that touches an LLM is `summarize`, and it does so by running a CLI
 *you* chose, locally, only when you invoke it.
+
+Because the index can outlive the original sessions, recognizable credentials
+such as API keys and tokens are replaced with `[redacted:<kind>]` before text
+is stored. The patterns favour precision, so an unusual token format can still
+get through.
 
 ## Supported tools
 
@@ -414,19 +423,20 @@ growing &mdash; adapters are the #1 thing [PRs](#adding-an-adapter) help with.
 ## Adding an adapter
 
 If your agent writes sessions to disk, it belongs here. An adapter is
-one small Rust file implementing four methods:
+one Rust file implementing four required methods:
 
 ```rust
 pub trait Adapter {
-    fn name(&self) -> &'static str;               // "my-tool"
-    fn root(&self) -> Option<PathBuf>;            // where it keeps sessions
-    fn discover(&self) -> Vec<PathBuf>;           // every session file
+    fn name(&self) -> &'static str;                  // "my-tool"
+    fn root(&self) -> Option<PathBuf>;               // where it keeps sessions
+    fn discover(&self) -> Discovered;                // every session file
     fn parse(&self, path: &Path) -> Result<Session>; // tolerant; skip bad lines
 }
 ```
 
-Look at [`src/adapters/gemini.rs`](src/adapters/gemini.rs) for the smallest
-example (~100 lines), register your type in [`src/adapters/mod.rs`](src/adapters/mod.rs),
+The other trait methods have defaults; tools that keep every session in one
+database override `store` and `parse_key` instead. Look at
+[`src/adapters/gptme.rs`](src/adapters/gptme.rs) for a compact example, register your type in [`src/adapters/mod.rs`](src/adapters/mod.rs),
 and open a PR. Parsers must never panic on malformed input &mdash; session formats
 drift between tool versions, so parse defensively and return what you can.
 
@@ -436,10 +446,11 @@ drift between tool versions, so parse defensively and return what you can.
   help with (see [adding an adapter](#adding-an-adapter))
 - `merge` &mdash; combine indexes from multiple machines into one
 - `clean` &mdash; reclaim disk from huge old session stores, safely
-- prebuilt binaries for every platform
 
-Shipped recently: [provenance](#trace-code-back-to-its-session) (`trace` /
-`files`) and [archive mode](#nothing-gets-lost-archive-mode).
+Shipped recently: Antigravity, Grok Build, Muse Code and Kimi Code support
+(0.34.28), MCP servers that switch to an upgraded binary without reconnecting
+(0.34.27), and a `scan` that counts subagent transcripts apart from sessions
+(0.34.29).
 
 ## Contributing
 
