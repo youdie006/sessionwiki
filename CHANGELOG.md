@@ -6,6 +6,12 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+### Fixed
+
+- Claude Code `str_replace_based_edit_tool` calls with `command: "view"` no
+  longer count as file edits, while remaining visible in the session transcript.
+  Previously indexed live Claude sessions are re-read to remove stale evidence.
+
 ### Added
 
 - Embedders can use `index::sync_with_progress` to observe per-adapter
