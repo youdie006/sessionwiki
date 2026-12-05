@@ -14,6 +14,9 @@ semantic versioning once it reaches 1.0.
 
 ### Added
 
+- Embedders can use `index::sync_with_progress` to observe per-adapter
+  discovery and parsing progress while syncing an explicit adapter list.
+
 - DeepSeek Harness native sessions and explicitly configured dsh-acp bridge
   sessions are indexed. Native versioned and compressed generations are read
   as one session; file edits count after a successful tool result. Embedders
