@@ -6,11 +6,7 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
-### Fixed
-
-- Claude Code `str_replace_based_edit_tool` calls with `command: "view"` no
-  longer count as file edits, while remaining visible in the session transcript.
-  Previously indexed live Claude sessions are re-read to remove stale evidence.
+## [0.34.30] - 2026-12-05
 
 ### Added
 
@@ -36,6 +32,17 @@ semantic versioning once it reaches 1.0.
   the adapter example uses the current `discover` signature. The Korean README
   gains the npm install and the `tokenizer`, `tool-output` and `doctor`
   commands, and no longer links an image that does not exist.
+
+### Fixed
+
+- Claude Code `str_replace_based_edit_tool` calls with `command: "view"` no
+  longer count as file edits, while remaining visible in the session transcript.
+  Previously indexed live Claude sessions are re-read to remove stale evidence.
+
+### Maintenance
+
+- `pin-project-lite` moves from 0.2.17, which was yanked from crates.io, to
+  0.2.19.
 
 ## [0.34.29] - 2026-12-04
 
