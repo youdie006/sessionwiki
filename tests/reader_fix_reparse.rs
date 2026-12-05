@@ -6,6 +6,7 @@
 //! this version has parsed them.
 
 use rusqlite::{params, Connection};
+use sessionwiki::adapters::{Adapter, ClaudeCode};
 use sessionwiki::index;
 use std::sync::Mutex;
 
@@ -93,7 +94,7 @@ fn rows_of_a_fixed_reader_are_reparsed_once_after_upgrading() {
 }
 
 /// Each fix names its own rows: a row already parsed by reader 1 is re-read
-/// only if fix 2 or 3 covers it, and one parsed by reader 2 only if fix 3 does.
+/// only if a later fix covers it.
 #[test]
 fn each_reader_fix_marks_only_its_rows() {
     let _env = INDEX_ENV.lock().unwrap_or_else(|e| e.into_inner());
@@ -115,6 +116,9 @@ fn each_reader_fix_marks_only_its_rows() {
         ("/k/three.json", "continue", 3),
         ("/j/three.jsonl", "gajae-code", 3),
         ("/s/rollout-three.jsonl", "codex", 3),
+        ("/c/four.jsonl", "claude-code", 4),
+        ("/g/chats/four.jsonl", "gemini", 4),
+        ("/c/current.jsonl", "claude-code", index::READER),
     ] {
         conn.execute(
             "INSERT INTO files(path, mtime, size, session_id, tool, project, title, msg_count, kind, reader)
@@ -123,6 +127,16 @@ fn each_reader_fix_marks_only_its_rows() {
         )
         .unwrap();
     }
+    conn.execute(
+        "INSERT INTO files(path, mtime, size, session_id, tool, project, title, msg_count, kind, reader, archived_at)
+         VALUES ('/c/archived.jsonl', 5, 5, '/c/archived.jsonl', 'claude-code', '/p', 't', 1, 'main', 4, '2026-10-02')",
+        [],
+    ).unwrap();
+    conn.execute(
+        "INSERT INTO messages(session_id, role, text) VALUES ('/c/archived.jsonl', 'user', 'hi')",
+        [],
+    )
+    .unwrap();
     drop(conn);
     let conn = index::open().unwrap();
     assert_eq!(mtime(&conn, "/c/one.jsonl"), -1, "fix 2 covers Claude");
@@ -136,7 +150,7 @@ fn each_reader_fix_marks_only_its_rows() {
         -1,
         "fix 3 covers rollouts"
     );
-    assert_eq!(mtime(&conn, "/c/two.jsonl"), 5, "Claude had fix 2 already");
+    assert_eq!(mtime(&conn, "/c/two.jsonl"), -1, "fix 5 covers Claude");
     assert_eq!(mtime(&conn, history), 5, "history threads are not in fix 3");
     assert_eq!(
         mtime(&conn, "/s/rollout-two.jsonl"),
@@ -151,4 +165,87 @@ fn each_reader_fix_marks_only_its_rows() {
         5,
         "rollouts had fix 3 already"
     );
+    assert_eq!(mtime(&conn, "/c/four.jsonl"), -1, "fix 5 covers Claude");
+    assert_eq!(
+        mtime(&conn, "/g/chats/four.jsonl"),
+        5,
+        "fix 5 excludes Gemini"
+    );
+    assert_eq!(mtime(&conn, "/c/current.jsonl"), 5, "current Claude stays");
+    assert_eq!(
+        mtime(&conn, "/c/archived.jsonl"),
+        5,
+        "archived Claude stays"
+    );
+}
+
+#[test]
+fn claude_view_evidence_is_repaired_from_unchanged_source() {
+    let _env = INDEX_ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let root = tempfile::tempdir().unwrap();
+    std::env::set_var("SESSIONWIKI_DATA", root.path().join("data"));
+    let home = root.path().join("claude");
+    let project = home.join("projects/project");
+    std::fs::create_dir_all(&project).unwrap();
+    let path = project.join("session.jsonl");
+    let transcript = concat!(
+        "{\"type\":\"user\",\"message\":{\"content\":\"inspect and edit\"}}\n",
+        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"v\",\"name\":\"str_replace_based_edit_tool\",\"input\":{\"command\":\"view\",\"path\":\"/repo/view.rs\"}},{\"type\":\"tool_use\",\"id\":\"e\",\"name\":\"Edit\",\"input\":{\"file_path\":\"/repo/edit.rs\",\"new_string\":\"new\"}}]}}\n",
+        "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"v\",\"content\":\"contents\"},{\"type\":\"tool_result\",\"tool_use_id\":\"e\",\"content\":\"done\"}]}}\n"
+    );
+    std::fs::write(&path, transcript).unwrap();
+    let adapters: Vec<Box<dyn Adapter>> = vec![Box::new(ClaudeCode::in_home(&home))];
+    let mut conn = index::open().unwrap();
+    index::sync_with(&mut conn, &adapters, None).unwrap();
+    let path = path.to_str().unwrap();
+    let (id, original_mtime, original_size): (String, i64, i64) = conn
+        .query_row(
+            "SELECT session_id, mtime, size FROM files WHERE path = ?1",
+            [path],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(index::files_for(&conn, &id).unwrap(), ["/repo/edit.rs"]);
+
+    // Simulate an older binary's cached false evidence and repeat after repair,
+    // as an already-running older writer can put it back at any time.
+    for _ in 0..2 {
+        conn.execute("UPDATE files SET reader = 4 WHERE path = ?1", [path])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO touched(session_id, path) VALUES (?1, '/repo/view.rs')",
+            [&id],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO edits(session_id, path, kind, snippet) VALUES (?1, '/repo/view.rs', 'edit', 'false')", [&id]).unwrap();
+        drop(conn);
+        conn = index::open().unwrap();
+        assert_eq!(mtime(&conn, path), -1);
+        let marked_size: i64 = conn
+            .query_row("SELECT size FROM files WHERE path = ?1", [path], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(marked_size, -1);
+        index::sync_with(&mut conn, &adapters, None).unwrap();
+        let row: (i64, i64, i64) = conn
+            .query_row(
+                "SELECT mtime, size, reader FROM files WHERE path = ?1",
+                [path],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (original_mtime, original_size, index::READER));
+        assert_eq!(index::files_for(&conn, &id).unwrap(), ["/repo/edit.rs"]);
+        assert!(index::edits_for(&conn, "view.rs", 10).unwrap().is_empty());
+        assert_eq!(index::edits_for(&conn, "edit.rs", 10).unwrap().len(), 1);
+    }
+    drop(conn);
+    let conn = index::open().unwrap();
+    assert_eq!(
+        mtime(&conn, path),
+        original_mtime,
+        "current row stays unmarked"
+    );
+    assert_eq!(std::fs::read_to_string(path).unwrap(), transcript);
 }
