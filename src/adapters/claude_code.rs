@@ -553,6 +553,28 @@ mod tests {
     }
 
     #[test]
+    fn openrig_seat_title_is_the_task_not_the_identity_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sess.jsonl");
+        let identity = "OpenRig-generated identity context (not a project task):\ndev-beta@lab\nOpenRig session identity:\n- rig: lab\nEnd of generated identity context.\n\nFor this identity-only startup, run rig whoami --json and reply with your identity and readiness for an assignment.";
+        let send = "From: <unknown sender>\nTo: dev-beta@lab\nSent: 12-07 02:14Z\n---\nFind which session edited notes/lab-fact.md.\n---\n\u{21a9} Reply: rig send <unknown sender> \"...\"";
+        let lines = [
+            json!({"type": "user", "message": {"content": identity}}),
+            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "ready"}]}}),
+            json!({"type": "user", "message": {"content": send}}),
+        ];
+        let body: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        std::fs::write(&path, body).unwrap();
+
+        let session = super::super::parse_session(&ClaudeCode::default(), &path).unwrap();
+
+        assert_eq!(
+            session.title,
+            "Find which session edited notes/lab-fact.md."
+        );
+    }
+
+    #[test]
     fn parse_populates_edits_alongside_touched() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sess.jsonl");

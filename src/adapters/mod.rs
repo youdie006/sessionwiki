@@ -316,13 +316,37 @@ pub fn report(adapter: &dyn Adapter) -> Option<StoreReport> {
 pub(crate) fn title_from_messages(messages: &[crate::model::Message]) -> String {
     messages
         .iter()
-        .find(|m| {
-            m.role == crate::model::Role::User
-                && !m.text.trim_start().starts_with('<')
-                && !m.text.trim().is_empty()
-        })
-        .map(|m| redacted_truncate(&m.text, 80))
+        .filter(|m| m.role == crate::model::Role::User)
+        .find_map(|m| title_text(&m.text))
+        .map(|t| redacted_truncate(t, 80))
         .unwrap_or_else(|| "(no user prompt)".into())
+}
+
+/// The part of a user message that can name its session, or None for injected
+/// boilerplate. OpenRig opens each seat with an identity prompt and wraps every
+/// `rig send` in a From/To envelope; the task is the envelope's body.
+fn title_text(text: &str) -> Option<&str> {
+    let text = text.trim();
+    if text.is_empty()
+        || text.starts_with('<')
+        || text.starts_with("OpenRig-generated identity context (not a project task):")
+    {
+        return None;
+    }
+    Some(openrig_envelope_body(text).unwrap_or(text))
+}
+
+fn openrig_envelope_body(text: &str) -> Option<&str> {
+    let (header, rest) = text.split_once("\n---\n")?;
+    let (body, reply) = rest.rsplit_once("\n---\n")?;
+    let header_only = header.starts_with("From: ")
+        && header.lines().all(|l| {
+            ["From: ", "To: ", "Sent: "]
+                .iter()
+                .any(|p| l.starts_with(p))
+        });
+    let body = body.trim();
+    (header_only && reply.starts_with('\u{21a9}') && !body.is_empty()).then_some(body)
 }
 
 /// Redact the complete logical value before bounding a derived field. The
@@ -384,4 +408,40 @@ pub(crate) fn dedup_paths(paths: Vec<String>) -> Vec<String> {
         .filter_map(|p| clean_path(&p))
         .filter(|p| seen.insert(p.clone()))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::title_from_messages;
+    use crate::model::{Message, Role};
+
+    fn title(texts: &[&str]) -> String {
+        let messages: Vec<Message> = texts
+            .iter()
+            .map(|t| Message {
+                role: Role::User,
+                text: (*t).to_owned(),
+                ts: None,
+                tool: None,
+            })
+            .collect();
+        title_from_messages(&messages)
+    }
+
+    #[test]
+    fn openrig_boilerplate_is_not_a_title() {
+        let identity = "OpenRig-generated identity context (not a project task):\ndev@lab\nEnd of generated identity context.";
+        assert_eq!(title(&[identity]), "(no user prompt)");
+        let send = "From: lead@lab\nTo: dev@lab\n---\nfix a\n---\nb\n---\n\u{21a9} Reply: rig send lead@lab \"...\"";
+        assert_eq!(title(&[identity, send]), "fix a --- b");
+    }
+
+    #[test]
+    fn text_shaped_like_an_envelope_is_kept_whole() {
+        // No reply line, or a header line OpenRig never writes: a person wrote it.
+        let pasted = "From: alice\nTo: bob\n---\nhello\n---\nbye";
+        assert_eq!(title(&[pasted]), "From: alice To: bob --- hello --- bye");
+        let subject = "From: a\nSubject: b\n---\nbody\n---\n\u{21a9} Reply: x";
+        assert!(title(&[subject]).starts_with("From: a Subject: b"));
+    }
 }
