@@ -6,6 +6,15 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+### Fixed
+
+- The prebuilt Linux binary (npm, Homebrew on Linux, the install script)
+  needed glibc 2.34 to start, so it failed on Debian 11 and other systems
+  with an older glibc. On Debian 12 and Ubuntu 22.04 it printed "weak version
+  `GLIBC_2.39' not found" before every command. It is now linked against
+  glibc 2.17, and CI runs it on CentOS 7, Ubuntu 22.04 and Debian 12 on every
+  pull request and before each release is packaged.
+
 ## [0.34.30] - 2026-12-05
 
 ### Added

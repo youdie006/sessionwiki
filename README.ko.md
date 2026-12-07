@@ -73,6 +73,8 @@ prodex               793     5.7 MB  2026-07-08   2026-12-04    ~/.local/share/p
 | Homebrew | `brew install youdie006/tap/sessionwiki` | macOS, Linux |
 | Cargo | `cargo install sessionwiki` | Rust stable이 빌드되는 곳 어디나 |
 
+미리 빌드된 Linux 바이너리는 glibc 2.17 이상(CentOS 7 이후)에서 돕니다. Alpine 같은 musl 배포판에서는 `cargo install`을 쓰세요.
+
 macOS에서는 npm을 권합니다. npm은 바이너리를 제자리에서 업그레이드하고, 모든 릴리스가 같은 서명으로 나갑니다. 그래서 macOS가 문서나 데스크톱 폴더 접근을 한 번 물어보면, 업그레이드한 뒤에도 그 허락이 유지됩니다. Homebrew는 버전마다 다른 경로에 설치하기 때문에 macOS가 다시 물어봅니다.
 
 <details>
