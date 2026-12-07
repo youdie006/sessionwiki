@@ -39,7 +39,18 @@ jobs:
           key: ${{ matrix.target }}
 
       - name: Build
+        if: runner.os != 'Linux'
         run: cargo build --release --target ${{ matrix.target }} --bin sessionwiki
+
+      - uses: actions/setup-python@v7
+        if: runner.os == 'Linux'
+        with:
+          python-version: "3.12"
+      # Linked against glibc 2.17 so it starts on older distros without a
+      # loader warning; the script runs it on three of them before packaging.
+      - name: Build (Linux, glibc 2.17)
+        if: runner.os == 'Linux'
+        run: sh scripts/linux-glibc.sh --release
 
       # macOS ties a folder-access grant (Documents, Desktop, ...) to the
       # binary's path plus its code requirement. An ad-hoc signature's

@@ -70,6 +70,9 @@ And a web UI for reading and browsing, not just grepping. `sessionwiki web` serv
 | Homebrew | `brew install youdie006/tap/sessionwiki` | macOS, Linux |
 | Cargo | `cargo install sessionwiki` | anywhere Rust stable builds |
 
+The prebuilt Linux binary needs glibc 2.17 or newer (CentOS 7 and later). On
+musl distros such as Alpine, use `cargo install`.
+
 On macOS, prefer npm. It upgrades the binary in place, and every release is
 signed with the same identity, so when macOS asks once to let sessionwiki read
 Documents or Desktop, the answer holds after upgrades. Homebrew installs each
