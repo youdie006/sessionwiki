@@ -249,3 +249,63 @@ fn claude_view_evidence_is_repaired_from_unchanged_source() {
     );
     assert_eq!(std::fs::read_to_string(path).unwrap(), transcript);
 }
+
+#[test]
+fn openrig_seat_title_is_repaired_from_unchanged_source() {
+    let _env = INDEX_ENV.lock().unwrap_or_else(|e| e.into_inner());
+    let root = tempfile::tempdir().unwrap();
+    std::env::set_var("SESSIONWIKI_DATA", root.path().join("data"));
+    let project = root.path().join("claude/projects/project");
+    std::fs::create_dir_all(&project).unwrap();
+    let seat = project.join("seat.jsonl");
+    std::fs::write(
+        &seat,
+        concat!(
+            "{\"type\":\"user\",\"message\":{\"content\":\"OpenRig-generated identity context (not a project task):\\ndev@lab\\nEnd of generated identity context.\"}}\n",
+            "{\"type\":\"user\",\"message\":{\"content\":\"From: lead@lab\\nTo: dev@lab\\n---\\nship the fix\\n---\\n\\u21a9 Reply: rig send lead@lab \\\"...\\\"\"}}\n"
+        ),
+    )
+    .unwrap();
+    let plain = project.join("plain.jsonl");
+    std::fs::write(
+        &plain,
+        "{\"type\":\"user\",\"message\":{\"content\":\"plain task\"}}\n",
+    )
+    .unwrap();
+    let adapters: Vec<Box<dyn Adapter>> =
+        vec![Box::new(ClaudeCode::in_home(root.path().join("claude")))];
+    let mut conn = index::open().unwrap();
+    index::sync_with(&mut conn, &adapters, None).unwrap();
+    let title = |conn: &Connection, path: &std::path::Path| -> String {
+        conn.query_row(
+            "SELECT title FROM files WHERE path = ?1",
+            [path.to_str().unwrap()],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(title(&conn, &seat), "ship the fix");
+
+    // The row an older reader wrote.
+    let stale = "OpenRig-generated identity context (not a project task): dev@lab End of g\u{2026}";
+    conn.execute(
+        "UPDATE files SET reader = 5, title = ?1 WHERE path = ?2",
+        params![stale, seat.to_str().unwrap()],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE files SET reader = 5 WHERE path = ?1",
+        [plain.to_str().unwrap()],
+    )
+    .unwrap();
+    drop(conn);
+    let mut conn = index::open().unwrap();
+    assert_eq!(mtime(&conn, seat.to_str().unwrap()), -1);
+    assert_ne!(
+        mtime(&conn, plain.to_str().unwrap()),
+        -1,
+        "fix 6 leaves other titles alone"
+    );
+    index::sync_with(&mut conn, &adapters, None).unwrap();
+    assert_eq!(title(&conn, &seat), "ship the fix");
+}

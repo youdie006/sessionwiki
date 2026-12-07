@@ -142,6 +142,37 @@ For Cursor, add to `~/.cursor/mcp.json`:
 { "mcpServers": { "sessionwiki": { "command": "sessionwiki", "args": ["mcp"] } } }
 ```
 
+### With OpenRig
+
+[OpenRig](https://github.com/mvschwarz/openrig) runs a team of coding agents
+as seats in tmux and has a transcript search of its own. sessionwiki adds what
+that search can't see: sessions from your other tools, sessions from before the
+rig, which session edited a file, and sessions whose originals were deleted
+(archive mode). A seat can find which seat wrote a line with `trace_file`, then
+quote the request behind it with `session_window`.
+
+Register the server for your user, so every seat's Claude loads it whatever its
+working directory:
+
+```console
+claude mcp add sessionwiki -s user -- sessionwiki mcp
+```
+
+Under OpenRig's `standard` policy every sessionwiki call asks for permission.
+Allow the tools for a seat in the rig spec:
+
+```yaml
+members:
+  - id: reviewer
+    runtime: claude-code
+    claude_permissions:
+      allow: ["mcp__sessionwiki"]
+```
+
+OpenRig takes MCP rules as tool names (`mcp__sessionwiki` or
+`mcp__sessionwiki__*`) and rejects parenthesized specifiers. A seat's session
+is titled by the task it was sent, not by OpenRig's identity prompt.
+
 ## Quick start
 
 ```console

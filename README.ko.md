@@ -136,6 +136,37 @@ Cursor는 `~/.cursor/mcp.json`에 추가:
 { "mcpServers": { "sessionwiki": { "command": "sessionwiki", "args": ["mcp"] } } }
 ```
 
+### OpenRig와 함께 쓰기
+
+[OpenRig](https://github.com/mvschwarz/openrig)는 코딩 에이전트 팀을 tmux
+좌석(seat)으로 돌리고, 자체 트랜스크립트 검색도 있습니다. sessionwiki는 그
+검색이 못 보는 것을 더합니다: 다른 툴의 세션, 리그를 띄우기 전의 세션, 어떤
+세션이 파일을 고쳤는지, 원본이 지워진 세션(아카이브 모드). 좌석은
+`trace_file`로 어느 좌석이 그 줄을 썼는지 찾고, `session_window`로 그 요청을
+인용할 수 있습니다.
+
+모든 좌석의 Claude가 작업 디렉터리와 상관없이 불러오도록 사용자 범위로
+등록하세요:
+
+```console
+claude mcp add sessionwiki -s user -- sessionwiki mcp
+```
+
+OpenRig의 `standard` 정책에서는 sessionwiki 호출마다 권한을 묻습니다. 리그
+스펙에서 좌석별로 허용하세요:
+
+```yaml
+members:
+  - id: reviewer
+    runtime: claude-code
+    claude_permissions:
+      allow: ["mcp__sessionwiki"]
+```
+
+OpenRig는 MCP 규칙을 도구 이름(`mcp__sessionwiki` 또는 `mcp__sessionwiki__*`)으로만
+받고, 괄호 지정자는 거부합니다. 좌석 세션의 제목은 OpenRig의 신원 안내문이
+아니라 좌석이 받은 작업입니다.
+
 ## 빠른 시작
 
 ```console
