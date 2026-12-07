@@ -6,6 +6,14 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+### Added
+
+- `server.json` describes the npm package for the official MCP Registry
+  (`io.github.youdie006/sessionwiki`, run as `sessionwiki mcp` over stdio). An
+  npm test keeps its name, version and arguments in step with
+  `npm/package.json`, so a release bump that misses it fails CI. The listing
+  is not published yet.
+
 ## [0.34.31] - 2026-12-07
 
 ### Added

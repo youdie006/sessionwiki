@@ -21,3 +21,20 @@ test("every module the launcher requires is published", () => {
   }
   assert.ok(seen.has("bin/run.js") && seen.has("bin/exit.js"));
 });
+
+// The MCP Registry lists the npm package that server.json names, and accepts it
+// only when package.json's mcpName equals server.json's name. A release that
+// bumps package.json but not server.json would publish a listing for a version
+// that npm does not have.
+test("server.json lists this npm package at its version", () => {
+  const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
+  const server = JSON.parse(readFileSync(new URL("../server.json", import.meta.url), "utf8"));
+  const [npm] = server.packages.filter((p) => p.registryType === "npm");
+  assert.equal(server.name, pkg.mcpName);
+  assert.equal(npm.identifier, pkg.name);
+  assert.equal(server.version, pkg.version);
+  assert.equal(npm.version, pkg.version);
+  assert.ok(server.description.length <= 100, "the registry caps descriptions at 100 characters");
+  assert.deepEqual(npm.packageArguments, [{ type: "positional", value: "mcp" }]);
+  assert.deepEqual(npm.transport, { type: "stdio" });
+});
