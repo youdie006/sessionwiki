@@ -6,6 +6,20 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+### Added
+
+- The README has a section on using sessionwiki with OpenRig: registering the
+  MCP server for every seat, and the `claude_permissions` rule that stops each
+  call from asking for permission under OpenRig's `standard` policy.
+
+### Fixed
+
+- A session started by OpenRig was titled with OpenRig's identity prompt
+  ("OpenRig-generated identity context (not a project task): ..."), and a
+  message delivered with `rig send` was titled with its From/To envelope. The
+  title is now the first real task: the prompt is skipped and the envelope's
+  body is used. Sessions already indexed are re-read once after upgrading.
+
 ## [0.34.30] - 2026-12-05
 
 ### Added
