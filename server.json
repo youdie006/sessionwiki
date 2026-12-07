@@ -1,0 +1,27 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.youdie006/sessionwiki",
+  "title": "SessionWiki",
+  "description": "Search, trace and resume your AI coding sessions (Claude Code, Codex, Gemini and more), locally.",
+  "repository": {
+    "url": "https://github.com/youdie006/sessionwiki",
+    "source": "github"
+  },
+  "version": "0.34.31",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@youdie006/sessionwiki",
+      "version": "0.34.31",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ]
+    }
+  ]
+}
