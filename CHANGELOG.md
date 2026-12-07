@@ -6,6 +6,8 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+## [0.34.31] - 2026-12-07
+
 ### Added
 
 - The README has a section on using sessionwiki with OpenRig: registering the
