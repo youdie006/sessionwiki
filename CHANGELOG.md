@@ -14,6 +14,16 @@ semantic versioning once it reaches 1.0.
   `npm/package.json`, so a release bump that misses it fails CI. The listing
   is not published yet.
 
+### Fixed
+
+- Update serde_json from 1.0.154 to 1.0.157 for two advisories published on
+  2026-12-07. JSON built around serde_json's private RawValue key got past the
+  parser's nesting limit and overflowed the stack (RUSTSEC-2026-0650), so a
+  crafted transcript line or MCP request would crash the sync, the server or
+  the command reading it. The other advisory, a RawValue taken from a map
+  without validation (RUSTSEC-2026-0649), does not apply: sessionwiki does not
+  use RawValue.
+
 ## [0.34.31] - 2026-12-07
 
 ### Added
