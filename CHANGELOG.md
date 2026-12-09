@@ -16,6 +16,12 @@ semantic versioning once it reaches 1.0.
 
 ### Fixed
 
+- An idle `sessionwiki mcp` server gives back the memory a request used. On
+  Linux the server kept its peak after reading a large session
+  (`session_window`, `get_session_brief`): 309 MB after reading a 160 MB
+  session. Every open agent session runs its own server, and one machine had
+  30 of them holding 3.1 GB between them. The server now returns freed memory
+  to the system after each request.
 - Update serde_json from 1.0.154 to 1.0.157 for two advisories published on
   2026-12-07. JSON built around serde_json's private RawValue key got past the
   parser's nesting limit and overflowed the stack (RUSTSEC-2026-0650), so a
