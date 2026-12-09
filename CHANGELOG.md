@@ -6,6 +6,8 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+## [0.34.33] - 2026-12-09
+
 ### Changed
 
 - Update serde, serde_core and serde_derive from 1.0.229, which was yanked
