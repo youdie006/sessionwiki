@@ -899,10 +899,30 @@ fn serve_lines<R: Read, W: Write>(
             }
         }
         let line = String::from_utf8_lossy(&buf);
-        if let Some(reply) = handle_line(conn, &line) {
+        let reply = handle_line(conn, &line);
+        drop(buf);
+        release_freed_memory();
+        if let Some(reply) = reply {
             if write_line(out, &reply).is_err() {
                 break; // client closed stdout; stop
             }
+        }
+    }
+}
+
+/// Hand the memory a request freed back to the system. glibc keeps freed heap
+/// and thread arenas for reuse, so after reading one large session an idle
+/// server held its peak (309 MB for a 160 MB session), and every open agent
+/// session runs its own server.
+fn release_freed_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> std::os::raw::c_int;
+        }
+        // SAFETY: malloc_trim only returns free pages; it touches no live data.
+        unsafe {
+            malloc_trim(0);
         }
     }
 }
