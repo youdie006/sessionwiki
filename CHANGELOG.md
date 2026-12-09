@@ -6,6 +6,11 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+### Changed
+
+- Update serde, serde_core and serde_derive from 1.0.229, which was yanked
+  from crates.io, to 1.0.230.
+
 ## [0.34.32] - 2026-12-09
 
 ### Added
