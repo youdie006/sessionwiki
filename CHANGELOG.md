@@ -6,6 +6,8 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+## [0.34.32] - 2026-12-09
+
 ### Added
 
 - `server.json` describes the npm package for the official MCP Registry
