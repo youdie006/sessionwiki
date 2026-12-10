@@ -19,6 +19,31 @@ fn copy_copilot_fixtures(home: &Path) {
     fs::copy(source.join(flat), state.join(flat)).unwrap();
 }
 
+/// Runs the CLI with none of the developer's environment, so `scan` and `sync`
+/// see only the stores this test builds. `copilot` is the one variable that
+/// points the Copilot adapter at its store.
+fn isolated_sessionwiki(
+    args: &[&str],
+    home: &Path,
+    data: &Path,
+    copilot: (&str, &Path),
+) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_sessionwiki"))
+        .args(args)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", home)
+        .env("XDG_DATA_HOME", home.join("share"))
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("SESSIONWIKI_DATA", data)
+        .env("SESSIONWIKI_AIDER_ROOTS", home.join("aider"))
+        .env("SESSIONWIKI_PRODEX_REGISTRY", home.join("prodex.json"))
+        .env("SESSIONWIKI_SWAPDEX_TIMELINE", home.join("timeline.jsonl"))
+        .env(copilot.0, copilot.1)
+        .output()
+        .unwrap()
+}
+
 #[test]
 fn copilot_sessions_index_search_trace_and_respect_copilot_home() {
     let data = tempfile::tempdir().unwrap();
@@ -56,14 +81,12 @@ fn copilot_sessions_index_search_trace_and_respect_copilot_home() {
 
     // Verify CLI sync and scan resolve COPILOT_HOME cleanly.
     let cli_index = data.path().join("cli-index");
-    let sync_out = std::process::Command::new(env!("CARGO_BIN_EXE_sessionwiki"))
-        .args(["sync", "--tool", "copilot"])
-        .env("SESSIONWIKI_DATA", &cli_index)
-        .env("COPILOT_HOME", &copilot_home)
-        .env("HOME", data.path())
-        .env_remove("XDG_STATE_HOME")
-        .output()
-        .unwrap();
+    let sync_out = isolated_sessionwiki(
+        &["sync", "--tool", "copilot"],
+        data.path(),
+        &cli_index,
+        ("COPILOT_HOME", &copilot_home),
+    );
     assert!(
         sync_out.status.success(),
         "sync stderr: {}",
@@ -75,14 +98,12 @@ fn copilot_sessions_index_search_trace_and_respect_copilot_home() {
         String::from_utf8_lossy(&sync_out.stderr)
     );
 
-    let scan_out = std::process::Command::new(env!("CARGO_BIN_EXE_sessionwiki"))
-        .args(["scan"])
-        .env("SESSIONWIKI_DATA", &cli_index)
-        .env("COPILOT_HOME", &copilot_home)
-        .env("HOME", data.path())
-        .env_remove("XDG_STATE_HOME")
-        .output()
-        .unwrap();
+    let scan_out = isolated_sessionwiki(
+        &["scan"],
+        data.path(),
+        &cli_index,
+        ("COPILOT_HOME", &copilot_home),
+    );
     assert!(scan_out.status.success());
     let scan_stdout = String::from_utf8_lossy(&scan_out.stdout);
     assert!(
@@ -94,27 +115,23 @@ fn copilot_sessions_index_search_trace_and_respect_copilot_home() {
     let xdg_root = data.path().join("xdg-state");
     copy_copilot_fixtures(&xdg_root.join("copilot"));
     let xdg_index = data.path().join("xdg-index");
-    let xdg_sync = std::process::Command::new(env!("CARGO_BIN_EXE_sessionwiki"))
-        .args(["sync", "--tool", "copilot"])
-        .env("SESSIONWIKI_DATA", &xdg_index)
-        .env_remove("COPILOT_HOME")
-        .env("HOME", data.path().join("empty-home"))
-        .env("XDG_STATE_HOME", &xdg_root)
-        .output()
-        .unwrap();
+    let xdg_sync = isolated_sessionwiki(
+        &["sync", "--tool", "copilot"],
+        &data.path().join("empty-home"),
+        &xdg_index,
+        ("XDG_STATE_HOME", &xdg_root),
+    );
     assert!(
         xdg_sync.status.success(),
         "xdg sync stderr: {}",
         String::from_utf8_lossy(&xdg_sync.stderr)
     );
-    let xdg_search = std::process::Command::new(env!("CARGO_BIN_EXE_sessionwiki"))
-        .args(["search", "--tool", "copilot", "--no-sync", "validate JWT"])
-        .env("SESSIONWIKI_DATA", &xdg_index)
-        .env_remove("COPILOT_HOME")
-        .env("HOME", data.path().join("empty-home"))
-        .env("XDG_STATE_HOME", &xdg_root)
-        .output()
-        .unwrap();
+    let xdg_search = isolated_sessionwiki(
+        &["search", "--tool", "copilot", "--no-sync", "validate JWT"],
+        &data.path().join("empty-home"),
+        &xdg_index,
+        ("XDG_STATE_HOME", &xdg_root),
+    );
     assert!(xdg_search.status.success());
     let xdg_stdout = String::from_utf8_lossy(&xdg_search.stdout);
     assert!(
