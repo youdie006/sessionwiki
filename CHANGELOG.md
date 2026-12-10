@@ -14,8 +14,9 @@ semantic versioning once it reaches 1.0.
   `workspace.yaml` metadata and legacy flat `<id>.jsonl` files. User and
   assistant turns (including multi-block content), paired tool calls and
   results, and file-edit provenance from completed edit/create/`apply_patch`
-  calls are indexed while skipping malformed JSONL lines and harness
-  boilerplate. Embedders can pin a profile directory with `Copilot::in_home`.
+  calls are indexed while skipping malformed JSONL lines, harness
+  boilerplate and the prompts autopilot injects to keep a run going.
+  Embedders can pin a profile directory with `Copilot::in_home`.
   This adds indexing and search, not native resume support (#9).
 
 ## [0.34.33] - 2026-12-09

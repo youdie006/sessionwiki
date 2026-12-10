@@ -410,8 +410,10 @@ fn pick_project(
 }
 
 fn is_synthetic_user_event(data: &serde_json::Map<String, Value>) -> bool {
+    // Autopilot's continuation loop injects a prompt nobody typed.
     if data.get("isMeta").and_then(Value::as_bool) == Some(true)
         || data.get("synthetic").and_then(Value::as_bool) == Some(true)
+        || data.get("isAutopilotContinuation").and_then(Value::as_bool) == Some(true)
     {
         return true;
     }
@@ -1365,6 +1367,37 @@ updated_at: 2026-05-27T06:49:43.985Z
         assert_eq!(session.touched, vec!["/work/large/src/middle.rs"]);
         assert_eq!(session.edits.len(), 1);
         assert_eq!(session.edits[0].path, "/work/large/src/middle.rs");
+    }
+
+    #[test]
+    fn autopilot_continuation_prompts_are_not_user_turns() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("flat.jsonl");
+        let lines = [
+            json!({"type": "user.message", "data": {"content": "Port the parser to nom", "isAutopilotContinuation": false}, "timestamp": "2026-06-01T10:00:00Z"}),
+            json!({"type": "assistant.message", "data": {"content": "Starting with the lexer."}, "timestamp": "2026-06-01T10:00:01Z"}),
+            json!({"type": "user.message", "data": {"content": "Continue until the task is complete.", "isAutopilotContinuation": true}, "timestamp": "2026-06-01T10:00:02Z"}),
+            json!({"type": "assistant.message", "data": {"content": "The parser now uses nom."}, "timestamp": "2026-06-01T10:00:03Z"}),
+        ];
+        fs::write(
+            &file,
+            lines
+                .iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+        .unwrap();
+
+        let session = parse_session(&Copilot::in_home(tmp.path()), &file).unwrap();
+        let users: Vec<&str> = session
+            .messages
+            .iter()
+            .filter(|m| m.role == Role::User)
+            .map(|m| m.text.as_str())
+            .collect();
+        assert_eq!(users, ["Port the parser to nom"]);
+        assert_eq!(session.messages.len(), 3);
     }
 
     #[test]

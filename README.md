@@ -359,7 +359,7 @@ flowchart LR
         B["~/.codex/sessions"]
         C["OpenCode, Gemini, Kimi,<br>Cline, aider, and more"]
     end
-    A & B & C --> AD["adapters<br>one per tool<br>17 tools"]
+    A & B & C --> AD["adapters<br>one per tool<br>18 tools"]
     AD --> IDX[("SQLite FTS5 index<br>secrets redacted<br>deleted sessions kept")]
     IDX --> CLI["CLI<br>search / trace<br>blame / show<br>resume / brief"]
     IDX --> WEB["web viewer<br>127.0.0.1 only"]
