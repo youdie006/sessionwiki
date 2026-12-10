@@ -4,15 +4,17 @@ name: triage
 # round trip costs minutes instead of days. It labels nothing by guessing at
 # keywords - the issue templates already set bug/enhancement, and a wrong label
 # is worse than no label.
+#
+# Pull requests are not greeted here any more. Since December 2026 every
+# pull_request_target run of this workflow failed at startup: GitHub refuses
+# that event on public repositories unless an Actions policy allows it. A pull
+# request gets its first reply in review instead.
 on:
   issues:
-    types: [opened]
-  pull_request_target:
     types: [opened]
 
 permissions:
   issues: write
-  pull-requests: write
 
 jobs:
   ask-for-the-missing-facts:
@@ -52,26 +54,3 @@ jobs:
           `sessionwiki doctor` is worth pasting too. It reports what sessionwiki can and cannot see on this machine, which is usually where these turn out to live. Everything it prints is local; redact any path you would rather not post.
 
           Labelled `needs info`. Add them in a comment and it goes back into the normal queue.'
-
-  greet-an-outside-pull-request:
-    # pull_request_target so a pull request from a fork gets a token that can
-    # comment. The fork's code is never checked out here, only commented on.
-    if: >-
-      github.event_name == 'pull_request_target'
-      && github.event.pull_request.user.login != github.repository_owner
-      && github.event.pull_request.user.login != 'dependabot[bot]'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Say what happens next
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
-          NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          gh pr comment "$NUMBER" -R "$REPO" --body 'Thanks for the pull request. This is a one-person project, so here is what happens next rather than silence:
-
-          CI has to be green, and changes are read against the tests. A fix that arrives with a test which fails before it and passes after is the one that moves fastest. A fix without one tends to sit here while I work out how to verify it.
-
-          If this adds an adapter for another tool, a small fixture session in the tests is what makes it reviewable without me installing that tool.
-
-          Nothing else is expected of you. If CI goes red on something unrelated to your change, say so and I will look.'
