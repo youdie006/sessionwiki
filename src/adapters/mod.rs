@@ -4,6 +4,7 @@ mod claude_code;
 mod cline;
 mod codex;
 mod continue_dev;
+mod copilot;
 mod dsh;
 mod gajae;
 mod gemini;
@@ -20,6 +21,7 @@ pub(crate) use codex::is_subagent_meta as codex_is_subagent_meta;
 #[cfg(test)]
 pub(crate) use codex::THREAD_SCANS;
 pub use codex::{Codex, CodexHistory};
+pub use copilot::Copilot;
 pub use dsh::Dsh;
 pub(crate) use gemini::project_root as gemini_project_root;
 pub use grok::GrokBuild;
@@ -209,6 +211,7 @@ pub fn all() -> Vec<Box<dyn Adapter>> {
         Box::new(aider::Aider::default()),
         Box::new(prodex::Prodex),
         Box::new(GrokBuild::default()),
+        Box::new(Copilot::default()),
     ];
     let acp = Dsh::acp_default();
     if acp.root().is_some() {

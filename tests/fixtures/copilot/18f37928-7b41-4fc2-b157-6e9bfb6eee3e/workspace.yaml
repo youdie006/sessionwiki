@@ -1,0 +1,9 @@
+id: 18f37928-7b41-4fc2-b157-6e9bfb6eee3e
+cwd: /home/dev/myapp
+git_root: /home/dev/myapp
+repository: example/myapp
+branch: main
+summary: Refactor auth middleware to use JWT
+summary_count: 2
+created_at: "2026-06-15T10:30:00.000Z"
+updated_at: "2026-06-15T10:31:15.000Z"

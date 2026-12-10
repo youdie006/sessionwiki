@@ -765,6 +765,7 @@ fn every_adapter_is_addressable_by_name() {
         "kilo-code",
         "gajae-code",
         "continue",
+        "copilot",
         "gptme",
         "aider",
     ] {
@@ -1023,4 +1024,153 @@ fn opencode_v2_sqlite_session() {
         s.ended,
         chrono::DateTime::from_timestamp_millis(1718630500000)
     );
+}
+
+#[test]
+fn copilot_directory_session() {
+    let s = parse(
+        "copilot",
+        "copilot/18f37928-7b41-4fc2-b157-6e9bfb6eee3e/events.jsonl",
+    );
+
+    assert_eq!(s.tool, "copilot");
+    assert_eq!(s.title, "Refactor auth middleware to use JWT");
+    assert_eq!(s.project, "/home/dev/myapp");
+    assert!(!s.subagent);
+
+    // System/hook boilerplate, streaming deltas, reasoning blobs, and the
+    // malformed JSON line are dropped; toolRequests + tool.execution_start are
+    // deduplicated by toolCallId and folded with tool.execution_complete.
+    assert_eq!(
+        roles(&s),
+        [
+            "user",
+            "assistant",
+            "tool",
+            "tool",
+            "tool",
+            "tool",
+            "user",
+            "assistant",
+            "tool",
+        ]
+    );
+    assert_eq!(
+        s.messages[0].text,
+        "Refactor the auth middleware to validate JWT tokens."
+    );
+    assert_eq!(
+        s.messages[1].text,
+        "I will inspect src/auth.ts and update the middleware."
+    );
+    assert_eq!(
+        s.messages[2].text,
+        "→ view(/home/dev/myapp/src/auth.ts) ⇒ ok · 3 lines"
+    );
+    assert_eq!(
+        s.messages[3].text,
+        "→ edit(/home/dev/myapp/src/auth.ts) ⇒ ok · 1 line"
+    );
+    assert_eq!(
+        s.messages[4].text,
+        "→ edit(/home/dev/myapp/src/failed.ts) ⇒ error · 1 line — String not found in file"
+    );
+    assert_eq!(
+        s.messages[5].text,
+        "→ create(/home/dev/myapp/tests/auth.test.ts) ⇒ ok · 1 line"
+    );
+    assert_eq!(
+        s.messages[6].text,
+        "Run the test suite\nand report the result."
+    );
+    assert_eq!(
+        s.messages[7].text,
+        "Running tests now.\nAll 12 auth tests pass."
+    );
+    assert_eq!(s.messages[8].text, "→ bash(npm test) ⇒ ok · 2 lines");
+
+    // Dropped boilerplate and opaque reasoning must not leak into any message.
+    for forbidden in [
+        "Internal system prompt",
+        "Hook injected reminder",
+        "Harness boilerplate",
+        "current_datetime",
+        "Internal chain of thought",
+        "opaque_blob_do_not_index",
+        "encrypted_blob_do_not_index",
+        "hidden multi-block reasoning",
+    ] {
+        assert!(
+            s.messages.iter().all(|m| !m.text.contains(forbidden)),
+            "leaked forbidden text: {forbidden}"
+        );
+    }
+
+    // Provenance: successful edit and create count; read-only view and failed
+    // edit are excluded.
+    assert_eq!(
+        s.touched,
+        [
+            "/home/dev/myapp/src/auth.ts",
+            "/home/dev/myapp/tests/auth.test.ts",
+        ]
+    );
+    assert_eq!(s.edits.len(), 2);
+    assert_eq!(s.edits[0].path, "/home/dev/myapp/src/auth.ts");
+    assert_eq!(s.edits[0].kind.as_str(), "edit");
+    assert_eq!(s.edits[0].snippet, "verifyJwt(req)");
+    assert_eq!(s.edits[1].path, "/home/dev/myapp/tests/auth.test.ts");
+    assert_eq!(s.edits[1].kind.as_str(), "write");
+
+    assert_eq!(
+        s.started.map(|t| t.to_rfc3339()),
+        Some("2026-06-15T10:30:00+00:00".to_string())
+    );
+    assert_eq!(
+        s.ended.map(|t| t.to_rfc3339()),
+        Some("2026-06-15T10:31:15+00:00".to_string())
+    );
+}
+
+#[test]
+fn copilot_legacy_flat_session() {
+    let s = parse(
+        "copilot",
+        "copilot/9a1b2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d.jsonl",
+    );
+
+    assert_eq!(s.tool, "copilot");
+    assert_eq!(s.project, "/home/dev/legacy-app");
+    assert_eq!(s.title, "Patch the config loader to read defaults.");
+    assert!(!s.subagent);
+
+    assert_eq!(roles(&s), ["user", "assistant", "tool", "assistant"]);
+    assert_eq!(
+        s.messages[0].text,
+        "Patch the config loader to read defaults."
+    );
+    assert_eq!(
+        s.messages[2].text,
+        "→ apply_patch(src/config.rs, tests/config_test.rs) ⇒ ok · 1 line"
+    );
+    assert_eq!(s.touched, ["src/config.rs", "tests/config_test.rs"]);
+    assert_eq!(s.edits.len(), 2);
+    assert_eq!(s.edits[0].path, "src/config.rs");
+    assert_eq!(s.edits[0].kind.as_str(), "edit");
+    assert_eq!(s.edits[0].snippet, "let timeout = 30;");
+    assert_eq!(s.edits[1].path, "tests/config_test.rs");
+    assert_eq!(s.edits[1].kind.as_str(), "write");
+    assert_eq!(
+        s.started.map(|t| t.to_rfc3339()),
+        Some("2026-01-10T09:00:00+00:00".to_string())
+    );
+    assert_eq!(
+        s.ended.map(|t| t.to_rfc3339()),
+        Some("2026-01-10T09:00:15+00:00".to_string())
+    );
+
+    let adapter = adapters::by_name("copilot").unwrap();
+    assert!(adapter
+        .parse(&fixture("copilot/does-not-exist.jsonl"))
+        .is_err());
 }

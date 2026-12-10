@@ -1,0 +1,6 @@
+{"type":"session.start","data":{"sessionId":"9a1b2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d","copilotVersion":"0.0.406","startTime":"2026-01-10T09:00:00.000Z","context":{"cwd":"/home/dev/legacy-app"}},"timestamp":"2026-01-10T09:00:00.000Z"}
+{"type":"user.message","data":{"content":"<current_datetime>2026-01-10T09:00:05Z</current_datetime>\n\nPatch the config loader to read defaults."},"timestamp":"2026-01-10T09:00:05.000Z"}
+not valid json at all
+{"type":"assistant.message","data":{"content":"Applying the config loader patch.","toolRequests":[{"toolCallId":"patch_1","name":"apply_patch","arguments":{"patch":"*** Begin Patch\n*** Update File: src/config.rs\n@@\n-let timeout = 0;\n+let timeout = 30;\n*** Add File: tests/config_test.rs\n+fn default_timeout() {}\n*** End Patch"}}]},"timestamp":"2026-01-10T09:00:10.000Z"}
+{"type":"tool.execution_complete","data":{"toolCallId":"patch_1","success":true,"result":{"content":"Patched 2 files."}},"timestamp":"2026-01-10T09:00:12.000Z"}
+{"type":"assistant.message","data":{"content":"Updated src/config.rs and added tests/config_test.rs."},"timestamp":"2026-01-10T09:00:15.000Z"}
