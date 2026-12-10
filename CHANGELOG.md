@@ -6,6 +6,18 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+### Added
+
+- GitHub Copilot CLI sessions under `~/.copilot/session-state/` (overridden by
+  `COPILOT_HOME`, with `XDG_STATE_HOME` fallback when unset) are indexed,
+  covering both per-session `<id>/events.jsonl` directories with optional
+  `workspace.yaml` metadata and legacy flat `<id>.jsonl` files. User and
+  assistant turns (including multi-block content), paired tool calls and
+  results, and file-edit provenance from completed edit/create/`apply_patch`
+  calls are indexed while skipping malformed JSONL lines and harness
+  boilerplate. Embedders can pin a profile directory with `Copilot::in_home`.
+  This adds indexing and search, not native resume support (#9).
+
 ## [0.34.33] - 2026-12-09
 
 ### Changed
