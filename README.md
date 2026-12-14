@@ -69,6 +69,7 @@ And a web UI for reading and browsing, not just grepping. `sessionwiki web` serv
 | npm | `npm i -g @youdie006/sessionwiki` | macOS, Linux, Windows |
 | Homebrew | `brew install youdie006/tap/sessionwiki` | macOS, Linux |
 | Cargo | `cargo install sessionwiki` | anywhere Rust stable builds |
+| Nix | `nix profile install github:youdie006/sessionwiki` | Linux, macOS |
 
 The prebuilt Linux binary needs glibc 2.17 or newer (CentOS 7 and later). On
 musl distros such as Alpine, use `cargo install`.
@@ -101,6 +102,10 @@ verifies its checksum, and installs the binary (`~/.local/bin`, or
 the shell one-liner, which installs the Linux binary and reads the session
 stores in your WSL home.
 </details>
+
+With Nix, try it without installing via `nix run github:youdie006/sessionwiki`, or
+add the flake as an input and use `inputs.sessionwiki.packages.${system}.default`.
+The flake builds from source.
 
 Every route installs one binary with no runtime dependencies.
 
