@@ -492,6 +492,10 @@ fn spawn_background_freshen() {
                 .ok();
             let _ = crate::index::sync_bounded(&mut w, None, since);
         }
+        // The sync freed its memory in this thread's malloc arena, after the
+        // request's own trim had run, and an idle server gets no next request
+        // to trim it: one held 175 MB with nothing to do (#178).
+        release_freed_memory();
         FRESHENING.store(false, Ordering::SeqCst);
     });
 }
