@@ -101,12 +101,12 @@ fn tools_list() -> Value {
         {
             "name": "search_sessions",
             "title": "Search AI coding sessions",
-            "description": "Full-text search across every indexed AI coding session (Claude Code, Codex, Gemini, aider, and more). Returns matching sessions with a snippet. Read-only, local.",
+            "description": "Full-text search across every indexed AI coding session (Claude Code, Codex, Gemini, aider, and more). Returns matching sessions with a snippet. Every term must appear in the same message, so one or two distinctive terms (an identifier, a file name, an error message) find more than a sentence does. Read-only, local.",
             "annotations": {"readOnlyHint": true},
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "Terms are ANDed within one message; double quotes make a phrase. With the default trigram tokenizer, phrases preserve whitespace and at least one term must have 3 or more characters; word tokenizers ignore whitespace between phrase words and accept short terms."},
+                    "query": {"type": "string", "description": "Terms are ANDed within one message; double quotes make a phrase. With the default trigram tokenizer, phrases preserve whitespace, and terms shorter than 3 characters (most Korean nouns) cannot use the index: a query made only of such terms searches the newest messages and says so, while adding one term of 3 or more characters searches every session. Word tokenizers ignore whitespace between phrase words and index short terms."},
                     "tool": {"type": "string", "description": "Restrict to one tool, e.g. codex."},
                     "project": {"type": "string", "description": "Restrict to a project (substring match)."},
                     "roles": {"type": "array", "items": {"type": "string", "enum": ["user", "assistant", "tool"]}, "minItems": 1, "description": "Restrict matches to these message roles."},
@@ -637,6 +637,29 @@ fn tool_window(conn: &mut Option<Connection>, args: &Value) -> Value {
     object_result(v)
 }
 
+/// Notes for an agent about what a search could not cover.
+///
+/// Measured over a week of agent sessions, a quarter of searches came back
+/// empty, and half of those with a two-character term did. An empty `[]` does
+/// not say why; these do.
+fn search_notes(terms: usize, no_hits: bool, newest_only: Option<usize>) -> Vec<String> {
+    let mut notes = Vec::new();
+    if let Some(rows) = newest_only {
+        notes.push(format!(
+            "Every term is shorter than 3 characters, which this index cannot look up, \
+             so only the newest {rows} messages were searched. Add a term of 3 or more \
+             characters to search every session."
+        ));
+    }
+    if no_hits && terms > 1 {
+        notes.push(format!(
+            "No message contains all {terms} terms: they must all appear in the same \
+             message. Try fewer terms."
+        ));
+    }
+    notes
+}
+
 fn tool_search(conn: &mut Option<Connection>, args: &Value) -> Value {
     let query = args
         .get("query")
@@ -691,15 +714,16 @@ fn tool_search(conn: &mut Option<Connection>, args: &Value) -> Value {
     // sibling session shows on a subsequent search without the request ever
     // waiting on the store walk.
     spawn_background_freshen();
-    let hits = match crate::index::search_with_roles(
+    let found = match crate::index::search_bounded(
         conn,
         query,
         limit,
         tool,
         project,
         roles.as_deref(),
+        crate::index::SHORT_TERM_SCAN_ROWS,
     ) {
-        Ok(h) => h,
+        Ok(found) => found,
         Err(e) => {
             return text_result(
                 format!("search failed: {}", safe_text(&e.to_string())),
@@ -707,7 +731,9 @@ fn tool_search(conn: &mut Option<Connection>, args: &Value) -> Value {
             )
         }
     };
-    let rows: Vec<Value> = hits
+    let notes = search_notes(found.terms, found.hits.is_empty(), found.newest_only);
+    let rows: Vec<Value> = found
+        .hits
         .iter()
         .map(|h| {
             let mut v = serde_json::to_value(&h.row).unwrap_or_else(|_| json!({}));
@@ -724,7 +750,16 @@ fn tool_search(conn: &mut Option<Connection>, args: &Value) -> Value {
             v
         })
         .collect();
-    json_result(rows)
+    // The rows stay the first block and valid JSON; a note is a block of its own.
+    let mut result = json_result(rows);
+    if let Some(content) = result["content"].as_array_mut() {
+        content.extend(
+            notes
+                .into_iter()
+                .map(|n| json!({"type": "text", "text": n})),
+        );
+    }
+    result
 }
 
 fn tool_trace(conn: &mut Option<Connection>, args: &Value) -> Value {
@@ -1061,12 +1096,78 @@ mod tests {
         assert!(message.contains("role must be user, assistant, or tool"));
     }
 
+    /// A query of short terms alone is answered, not refused: agents searching
+    /// in Korean sent two-syllable words and got an error back.
     #[test]
-    fn search_without_a_long_term_is_iserror() {
+    fn search_with_only_short_terms_is_answered() {
         let _lock = LOCK.lock().unwrap();
         let _c = seed("sessionwiki-test-mcp-short");
-        let (v, _t) = tool("search_sessions", json!({"query": "au"}));
-        assert_eq!(v["result"]["isError"], true);
+        let (v, text) = tool("search_sessions", json!({"query": "au"}));
+        assert!(v["result"]["isError"] != true, "not an error: {v}");
+        assert!(text.contains("s1"), "the session matched: {text}");
+        // The whole index fit in the window, so there is nothing to warn about.
+        assert_eq!(v["result"]["content"].as_array().unwrap().len(), 1, "{v}");
+    }
+
+    /// Past the newest SHORT_TERM_SCAN_ROWS messages a short-term search stops
+    /// reading, and says so instead of returning a plain empty list.
+    #[test]
+    fn a_short_term_search_stops_at_the_newest_messages_and_says_so() {
+        let _lock = LOCK.lock().unwrap();
+        let c = seed("sessionwiki-test-mcp-short-bound");
+        // Newer than s1's message, and enough of them to fill the window.
+        c.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+             INSERT INTO messages(session_id, role, text) SELECT 'filler', 'user', 'x' FROM n",
+            params![crate::index::SHORT_TERM_SCAN_ROWS as i64],
+        )
+        .unwrap();
+        let (v, text) = tool("search_sessions", json!({"query": "au"}));
+        assert!(v["result"]["isError"] != true, "{v}");
+        assert_eq!(text, "[]", "s1 is older than the window");
+        let note = v["result"]["content"][1]["text"].as_str().unwrap_or("");
+        assert!(note.contains("only the newest"), "{v}");
+
+        let (_, text) = tool("search_sessions", json!({"query": "au preflight"}));
+        assert!(
+            text.contains("s1"),
+            "a longer term searches every session: {text}"
+        );
+    }
+
+    #[test]
+    fn a_multi_term_search_with_no_hits_says_terms_share_one_message() {
+        let _lock = LOCK.lock().unwrap();
+        let _c = seed("sessionwiki-test-mcp-and");
+        let (v, text) = tool(
+            "search_sessions",
+            json!({"query": "preflight zzzznotfound"}),
+        );
+        assert!(v["result"]["isError"] != true);
+        assert_eq!(text, "[]", "the rows stay valid JSON");
+        let note = v["result"]["content"][1]["text"].as_str().unwrap_or("");
+        assert!(note.contains("same message"), "{v}");
+        assert!(note.contains("2 terms"), "{v}");
+    }
+
+    #[test]
+    fn search_notes_say_what_the_search_did_not_cover() {
+        assert!(
+            search_notes(1, true, None).is_empty(),
+            "one term: [] says it all"
+        );
+        assert!(
+            search_notes(3, false, None).is_empty(),
+            "hits: nothing to add"
+        );
+        let and = search_notes(3, true, None);
+        assert_eq!(and.len(), 1);
+        assert!(and[0].contains("3 terms") && and[0].contains("same message"));
+        let bounded = search_notes(1, false, Some(200_000));
+        assert_eq!(bounded.len(), 1);
+        assert!(bounded[0].contains("200000"), "{bounded:?}");
+        assert!(bounded[0].contains("3 or more characters"), "{bounded:?}");
+        assert_eq!(search_notes(2, true, Some(10)).len(), 2);
     }
 
     #[test]

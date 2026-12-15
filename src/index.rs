@@ -2265,20 +2265,15 @@ fn parse_search_terms(query: &str) -> Vec<SearchTerm> {
     terms
 }
 
-/// Return an MCP query rejection, if any. Trigram would otherwise let a remote
-/// client trigger the bounded LIKE scan with a query made only of short terms;
-/// word tokenizers can handle those terms directly in FTS.
-pub fn mcp_search_guard(conn: &Connection, query: &str) -> Result<Option<&'static str>> {
-    let terms = parse_search_terms(query);
-    if terms.is_empty() {
+/// Return an MCP query rejection, if any: only a query with no terms at all.
+///
+/// A query made only of terms shorter than three characters used to be
+/// refused under trigram, because it scans messages instead of the index. Most
+/// Korean nouns have two syllables, so agents sent such queries often and got
+/// an error; [`search_bounded`] now answers them from the newest messages.
+pub fn mcp_search_guard(_conn: &Connection, query: &str) -> Result<Option<&'static str>> {
+    if parse_search_terms(query).is_empty() {
         return Ok(Some("query must contain at least one search term"));
-    }
-    if is_trigram_tokenizer(&tokenizer_spec(conn)?)
-        && !terms.iter().any(|term| term.text.chars().count() >= 3)
-    {
-        return Ok(Some(
-            "trigram search requires at least one term of 3 or more characters",
-        ));
     }
     Ok(None)
 }
@@ -2303,6 +2298,42 @@ pub fn search(
     search_with_roles(conn, query, limit, tool, project, None)
 }
 
+/// How many of the newest messages [`search_bounded`] reads for a query made
+/// only of terms too short for the trigram index. On a 5.1M-message index
+/// these are about 60 MB of text, searched in 0.1-0.2 s with the pages cached,
+/// against 2-3 s and, from a cold cache, 79 s for every message.
+pub const SHORT_TERM_SCAN_ROWS: usize = 200_000;
+
+/// What [`search_bounded`] found, and how much of the index it read.
+pub struct BoundedSearch {
+    pub hits: Vec<Hit>,
+    /// How many terms the query had. They are ANDed within one message.
+    pub terms: usize,
+    /// Set when every term was too short for the trigram index and the search
+    /// stopped at this many of the newest messages, with older ones unread.
+    pub newest_only: Option<usize>,
+}
+
+/// [`search_with_roles`] for a caller that cannot wait on a full scan: a query
+/// made only of terms shorter than three characters, which the trigram index
+/// cannot look up, reads only the newest `short_scan_rows` messages.
+pub fn search_bounded(
+    conn: &Connection,
+    query: &str,
+    limit: usize,
+    tool: Option<&str>,
+    project: Option<&str>,
+    roles: Option<&[Role]>,
+    short_scan_rows: usize,
+) -> Result<BoundedSearch> {
+    let filters = SearchFilters {
+        tool,
+        project,
+        roles,
+    };
+    search_filtered(conn, query, limit, filters, Some(short_scan_rows))
+}
+
 /// Search messages and return each session's best matching hit, optionally
 /// restricted to the supplied message roles. The role restriction is applied
 /// before the candidate cap and before sessions are grouped.
@@ -2314,21 +2345,45 @@ pub fn search_with_roles(
     project: Option<&str>,
     roles: Option<&[Role]>,
 ) -> Result<Vec<Hit>> {
-    if roles.is_some_and(|roles| roles.is_empty()) {
-        return Ok(Vec::new());
-    }
     let filters = SearchFilters {
         tool,
         project,
         roles,
     };
+    Ok(search_filtered(conn, query, limit, filters, None)?.hits)
+}
+
+fn search_filtered(
+    conn: &Connection,
+    query: &str,
+    limit: usize,
+    filters: SearchFilters<'_>,
+    short_scan_rows: Option<usize>,
+) -> Result<BoundedSearch> {
     let terms = parse_search_terms(query);
-    if terms.is_empty() {
-        return Ok(Vec::new());
+    let found = |hits: Vec<Hit>, newest_only: Option<usize>| BoundedSearch {
+        hits,
+        terms: terms.len(),
+        newest_only,
+    };
+    if terms.is_empty() || filters.roles.is_some_and(|roles| roles.is_empty()) {
+        return Ok(found(Vec::new(), None));
     }
     let trigram = is_trigram_tokenizer(&tokenizer_spec(conn)?);
     if trigram && terms.iter().all(|term| term.text.chars().count() < 3) {
-        return search_like_terms(conn, &terms, limit, filters);
+        let hits = search_like_terms(conn, &terms, limit, filters, short_scan_rows)?;
+        // Say it was bounded only when older messages were in fact left unread.
+        let newest_only = match short_scan_rows {
+            Some(rows) => conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM messages ORDER BY id DESC LIMIT 1 OFFSET ?1)",
+                    [rows as i64],
+                    |r| r.get::<_, bool>(0),
+                )?
+                .then_some(rows),
+            None => None,
+        };
+        return Ok(found(hits, newest_only));
     }
     let fts_terms: Vec<SearchTerm> = if trigram {
         terms
@@ -2347,9 +2402,10 @@ pub fn search_with_roles(
             .collect()
     };
     if fts_terms.is_empty() {
-        return Ok(Vec::new());
+        return Ok(found(Vec::new(), None));
     }
-    search_fts_terms(conn, &terms, &fts_terms, trigram, limit, filters)
+    let hits = search_fts_terms(conn, &terms, &fts_terms, trigram, limit, filters)?;
+    Ok(found(hits, None))
 }
 
 #[derive(Clone, Copy)]
@@ -2486,24 +2542,35 @@ pub fn search_like(
             project,
             roles: None,
         },
+        None,
     )
 }
 
+/// `scan_rows` limits the scan to that many of the newest messages, so the
+/// rows read stay fixed however rare the terms are; `None` reads them all.
 fn search_like_terms(
     conn: &Connection,
     terms: &[SearchTerm],
     limit: usize,
     filters: SearchFilters<'_>,
+    scan_rows: Option<usize>,
 ) -> Result<Vec<Hit>> {
     const SCAN_CAP: i64 = 50_000;
 
-    let mut sql = String::from(
+    let mut args: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+    let source = match scan_rows {
+        Some(rows) => {
+            args.push(Box::new(rows as i64));
+            "(SELECT id, session_id, role, text FROM messages ORDER BY id DESC LIMIT ?)"
+        }
+        None => "messages",
+    };
+    let mut sql = format!(
         "SELECT f.session_id, f.tool, f.path, f.project, f.title, f.started, f.msg_count, f.kind,
                 x.role, x.text, (f.archived_at IS NOT NULL)
          FROM (SELECT m.session_id AS sid, m.role AS role, m.text AS text, m.id AS mid
-               FROM messages m WHERE 1=1",
+               FROM {source} m WHERE 1=1"
     );
-    let mut args: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
     if let Some(roles) = filters.roles {
         sql.push_str(" AND m.role IN (");
         for (index, role) in roles.iter().enumerate() {
