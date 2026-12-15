@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 /// A home holding one Claude Code session of about 39 MB, and an index path.
-fn large_session() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
+/// With `edits`, every assistant turn also edits a file, which is what made the
+/// background sync hold on to memory in #178.
+fn large_session(edits: bool) -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     let data = root.path().join("index");
@@ -24,9 +26,17 @@ fn large_session() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
     )
     .unwrap();
     for i in 0..6000 {
+        let edit = if edits {
+            format!(
+                r#",{{"type":"tool_use","id":"t{i}","name":"Edit","input":{{"file_path":"/proj/f{}.rs","old_string":"a","new_string":"b"}}}}"#,
+                i % 50
+            )
+        } else {
+            String::new()
+        };
         writeln!(
             out,
-            r#"{{"type":"assistant","cwd":"/proj","sessionId":"big","timestamp":"2026-12-09T00:00:01.000Z","message":{{"role":"assistant","content":[{{"type":"text","text":"step {i} {text}"}}]}}}}"#
+            r#"{{"type":"assistant","cwd":"/proj","sessionId":"big","timestamp":"2026-12-09T00:00:01.000Z","message":{{"role":"assistant","content":[{{"type":"text","text":"step {i} {text}"}}{edit}]}}}}"#
         )
         .unwrap();
     }
@@ -72,9 +82,16 @@ impl Server {
         serde_json::from_str(&line).unwrap()
     }
 
-    fn tool(&mut self, name: &str, arguments: Value) {
+    fn tool(&mut self, name: &str, arguments: Value) -> Value {
         let reply = self.call("tools/call", json!({"name": name, "arguments": arguments}));
         assert_ne!(reply["result"]["isError"], true, "{name}: {reply}");
+        reply
+    }
+
+    fn threads(&self) -> usize {
+        std::fs::read_dir(format!("/proc/{}/task", self.child.id()))
+            .unwrap()
+            .count()
     }
 
     fn anonymous_mb(&self) -> u64 {
@@ -98,7 +115,7 @@ impl Drop for Server {
 
 #[test]
 fn an_idle_server_gives_back_what_reading_a_large_session_freed() {
-    let (_root, home, data, session) = large_session();
+    let (_root, home, data, session) = large_session(false);
     std::env::set_var("SESSIONWIKI_DATA", &data);
     sessionwiki::index::open()
         .unwrap()
@@ -123,5 +140,50 @@ fn an_idle_server_gives_back_what_reading_a_large_session_freed() {
     assert!(
         held < 16,
         "an idle server held {held} MB after reading a 39 MB session"
+    );
+}
+
+/// `recent_sessions` freshens the index on a thread of its own, so what that
+/// sync allocates lives in the thread's malloc arena. The request's trim runs
+/// before the sync finishes, and an idle server gets no next request: one held
+/// 175 MB with nothing to do (#178).
+#[test]
+fn an_idle_server_gives_back_what_its_background_freshen_freed() {
+    let (root, home, data, _session) = large_session(true);
+    // An empty index, built from an empty home, so the first request finds its
+    // tables and the session is left for the background freshen to read.
+    let empty = root.path().join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let built = Command::new(env!("CARGO_BIN_EXE_sessionwiki"))
+        .arg("sync")
+        .env("HOME", &empty)
+        .env("SESSIONWIKI_DATA", &data)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{built:?}");
+
+    let mut server = Server::start(&home, &data);
+    server.tool("recent_sessions", json!({}));
+
+    // Ask the server nothing until the freshen thread is gone: a request would
+    // trim on its own and hide what the thread left behind.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while server.threads() > 1 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the freshen never finished"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let held = server.anonymous_mb();
+
+    let reply = server.tool("recent_sessions", json!({}));
+    assert!(
+        reply.to_string().contains("Read the long session"),
+        "the freshen indexed the session: {reply}"
+    );
+    assert!(
+        held < 16,
+        "an idle server held {held} MB after its freshen read a 39 MB session"
     );
 }
