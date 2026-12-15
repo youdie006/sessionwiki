@@ -39,6 +39,10 @@ semantic versioning once it reaches 1.0.
 - When a search with several terms finds nothing, `search_sessions` now says
   that every term has to appear in the same message, instead of returning a
   bare `[]`. A quarter of agent searches came back empty.
+- Update sha2 from 0.11.1 to 0.11.3 (#173). sessionwiki uses it to find a
+  Gemini CLI project's chat folder and to derive Prodex session ids. The fixes
+  are in SHA backends for big-endian aarch64 and 32-bit RISC-V, which no
+  release target uses; the hashes sessionwiki computes are unchanged.
 
 ### Fixed
 
