@@ -573,17 +573,57 @@ fn cache_rebuild_uses_the_stored_tokenizer() {
     assert!(ddl.contains("tokenize='unicode61'"), "{ddl}");
 }
 
+/// Short terms are not refused: most Korean nouns have two syllables, and a
+/// query of them alone is reasonable. Only an empty query is.
 #[test]
-fn mcp_short_query_guard_depends_on_tokenizer() {
+fn mcp_guard_refuses_only_an_empty_query() {
     let _guard = LOCK.lock().unwrap();
     let (conn, _) = fresh_index();
-    assert!(index::mcp_search_guard(&conn, "xy").unwrap().is_some());
+    assert!(index::mcp_search_guard(&conn, "xy").unwrap().is_none());
+    assert!(index::mcp_search_guard(&conn, "계정").unwrap().is_none());
     assert!(index::mcp_search_guard(&conn, "xyz").unwrap().is_none());
     assert!(index::mcp_search_guard(&conn, "   ").unwrap().is_some());
 
     index::set_tokenizer_spec(&conn, "unicode61").unwrap();
     assert!(index::mcp_search_guard(&conn, "xy").unwrap().is_none());
     assert!(index::mcp_search_guard(&conn, "   ").unwrap().is_some());
+}
+
+/// A query made only of short terms reads the newest messages and stops,
+/// saying so; one with a longer term still searches the whole index.
+#[test]
+fn a_bounded_short_term_search_reads_only_the_newest_messages() {
+    let _guard = LOCK.lock().unwrap();
+    let (conn, _) = fresh_index();
+    seed_message(&conn, "oldest", "계정 전환 in the oldest session");
+    seed_message(&conn, "middle", "계정 전환 in the middle session");
+    seed_message(&conn, "newest", "계정 전환 in the newest session");
+
+    let found = index::search_bounded(&conn, "계정 전환", 10, None, None, None, 2).unwrap();
+    let ids: Vec<_> = found
+        .hits
+        .iter()
+        .map(|h| h.row.session_id.as_str())
+        .collect();
+    assert_eq!(ids, ["newest", "middle"]);
+    assert_eq!(found.newest_only, Some(2));
+    assert_eq!(found.terms, 2);
+
+    // Everything fits in the window: nothing was left unread.
+    let found = index::search_bounded(&conn, "계정 전환", 10, None, None, None, 3).unwrap();
+    assert_eq!(found.hits.len(), 3);
+    assert_eq!(found.newest_only, None);
+
+    // A term of three or more characters goes through the index, unbounded.
+    let found = index::search_bounded(&conn, "계정 session", 10, None, None, None, 1).unwrap();
+    assert_eq!(found.hits.len(), 3);
+    assert_eq!(found.newest_only, None);
+
+    // The bound only applies under trigram; a word tokenizer indexes short words.
+    index::set_tokenizer_spec(&conn, "unicode61").unwrap();
+    let found = index::search_bounded(&conn, "계정", 10, None, None, None, 1).unwrap();
+    assert_eq!(found.hits.len(), 3);
+    assert_eq!(found.newest_only, None);
 }
 
 #[test]

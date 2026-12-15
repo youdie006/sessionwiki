@@ -22,6 +22,22 @@ semantic versioning once it reaches 1.0.
   installing it, and `nix profile install github:youdie006/sessionwiki`
   installs it. The flake builds from source (#177).
 
+### Changed
+
+- The `search_sessions` MCP tool answers a query made only of terms shorter
+  than three characters instead of refusing it. Most Korean nouns have two
+  syllables, and with the default trigram index such a query was an error:
+  over a week, 8% of agent searches on one machine and 6% on another were
+  refused. Short terms cannot use the trigram index, so the tool now reads
+  only the newest 200,000 messages for such a query, which on a 5.1M-message
+  index takes 0.1-0.2 s instead of 2-3 s (79 s from a cold cache) for all of
+  them, and says when older messages were left unread. A query with one term
+  of three or more characters still searches every session. The `sessionwiki
+  search` command is unchanged.
+- When a search with several terms finds nothing, `search_sessions` now says
+  that every term has to appear in the same message, instead of returning a
+  bare `[]`. A quarter of agent searches came back empty.
+
 ### Fixed
 
 - A search that pairs a term of three or more characters with a shorter one
