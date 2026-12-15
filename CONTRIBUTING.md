@@ -43,6 +43,11 @@ verification. Distinguish local changes, pushed commits, published releases and
 installed updates; do not leave their only history in chat or claim that a
 commit on `main` is already installed.
 
+A release bumps both versions in `server.json` with the rest. Once the release's
+npm packages resolve, run the MCP Registry workflow (`gh workflow run
+mcp-registry.yml`) to publish that `server.json`; it signs in with the
+workflow's own GitHub OIDC token.
+
 `main` requires the GitHub Actions `build & test` check to pass against an
 up-to-date branch. Force pushes and branch deletion are blocked, including for
 administrators. Submit changes through a branch and PR and wait for the required
