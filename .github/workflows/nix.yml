@@ -1,0 +1,48 @@
+name: Nix
+
+# `nix build` compiles sessionwiki with nixpkgs' toolchain, links nixpkgs'
+# SQLite instead of the bundled copy, and runs the test suite inside Nix's
+# sandbox, which has no network. The cargo jobs check none of that, so a test
+# that needs the network or a new system library would break
+# `nix run github:youdie006/sessionwiki` without failing anything (#179).
+on:
+  push:
+    branches: [main]
+    paths:
+      - flake.nix
+      - flake.lock
+      - Cargo.toml
+      - Cargo.lock
+      - src/**
+      - tests/**
+      - .github/workflows/nix.yml
+  pull_request:
+    paths:
+      - flake.nix
+      - flake.lock
+      - Cargo.toml
+      - Cargo.lock
+      - src/**
+      - tests/**
+      - .github/workflows/nix.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: nix build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+      - name: Build the flake and run its tests
+        run: nix build --print-build-logs
+      - name: Run the built binary
+        run: ./result/bin/sessionwiki --version
