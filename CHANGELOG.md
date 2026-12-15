@@ -18,6 +18,9 @@ semantic versioning once it reaches 1.0.
   boilerplate and the prompts autopilot injects to keep a run going.
   Embedders can pin a profile directory with `Copilot::in_home`.
   This adds indexing and search, not native resume support (#9).
+- A Nix flake: `nix run github:youdie006/sessionwiki` runs sessionwiki without
+  installing it, and `nix profile install github:youdie006/sessionwiki`
+  installs it. The flake builds from source (#177).
 
 ## [0.34.33] - 2026-12-09
 
