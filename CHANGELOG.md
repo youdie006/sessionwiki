@@ -6,6 +6,8 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-15
+
 ### Added
 
 - GitHub Copilot CLI sessions under `~/.copilot/session-state/` (overridden by
