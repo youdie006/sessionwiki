@@ -22,6 +22,16 @@ semantic versioning once it reaches 1.0.
   installing it, and `nix profile install github:youdie006/sessionwiki`
   installs it. The flake builds from source (#177).
 
+### Fixed
+
+- An idle `sessionwiki mcp` server also gives back the memory its background
+  index refresh used. `recent_sessions` and `search_sessions` refresh the
+  index on a separate thread, which finished after the request had already
+  returned its freed memory, and an idle server gets no next request: one
+  server on WSL held 175 MB with nothing to do. The refresh now returns freed
+  memory when it finishes; a test server that refreshed a 39 MB session holds
+  2 MB afterwards instead of 41 MB (#178).
+
 ## [0.34.33] - 2026-12-09
 
 ### Changed
