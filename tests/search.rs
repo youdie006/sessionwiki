@@ -140,6 +140,52 @@ fn role_filter_runs_before_the_fts_candidate_cap() {
     assert_eq!(filtered[0].row.session_id, "assistant-after-cap");
 }
 
+/// A short term next to a longer one filters the FTS candidates before the
+/// rank cap, as the role filter does. Filtering after it searched only the 4,000
+/// best-ranked messages for the longer term: on a real index, "proxy" with
+/// "버그" found 3 sessions instead of 30.
+#[test]
+fn short_terms_filter_before_the_fts_candidate_cap() {
+    let _guard = LOCK.lock().unwrap();
+    let (mut conn, _) = fresh_index();
+    let tx = conn.transaction().unwrap();
+    let mut insert_file = tx
+        .prepare_cached(
+            "INSERT INTO files
+             (path, mtime, size, session_id, tool, project, title, started, ended, msg_count, kind)
+             VALUES (?1, 0, 0, ?2, 'codex', '/search', ?2, '2026-06-10T10:00:00+00:00',
+                     '2026-06-10T10:00:00+00:00', 1, 'main')",
+        )
+        .unwrap();
+    let mut insert_message = tx
+        .prepare_cached(
+            "INSERT INTO messages(session_id, role, text) VALUES (?1, 'user', 'rankneedle')",
+        )
+        .unwrap();
+    let mut insert_fts = tx
+        .prepare_cached("INSERT INTO msgs(rowid, text) VALUES (?1, 'rankneedle')")
+        .unwrap();
+    for n in 0..4_001 {
+        let id = format!("ranked-{n:04}");
+        insert_file
+            .execute(params![format!("/fake/{id}.jsonl"), id])
+            .unwrap();
+        insert_message.execute(params![id]).unwrap();
+        insert_fts.execute(params![tx.last_insert_rowid()]).unwrap();
+    }
+    drop(insert_fts);
+    drop(insert_message);
+    drop(insert_file);
+    tx.commit().unwrap();
+
+    let long_context = format!("{}rankneedle with 버그", "background ".repeat(500));
+    seed_message(&conn, "below-the-cap", &long_context);
+
+    let hits = index::search(&conn, "rankneedle 버그", 10, None, None).unwrap();
+    let ids: Vec<_> = hits.iter().map(|hit| hit.row.session_id.as_str()).collect();
+    assert_eq!(ids, ["below-the-cap"]);
+}
+
 #[test]
 fn role_filter_applies_to_the_short_term_like_path() {
     let _guard = LOCK.lock().unwrap();

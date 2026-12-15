@@ -24,6 +24,13 @@ semantic versioning once it reaches 1.0.
 
 ### Fixed
 
+- A search that pairs a term of three or more characters with a shorter one
+  (`proxy 버그`, `swapdex 계정`) no longer misses most of its matches. The short
+  term filtered only the 4,000 messages that ranked best for the longer one,
+  so a common longer term left little to find: on one index those two searches
+  found 3 and 16 sessions instead of 30 and 69. The short term now filters
+  before the cap, and the same two searches ran faster there (0.19 s and 0.16
+  s instead of 0.26 s each, with the pages cached).
 - An idle `sessionwiki mcp` server also gives back the memory its background
   index refresh used. `recent_sessions` and `search_sessions` refresh the
   index on a separate thread, which finished after the request had already

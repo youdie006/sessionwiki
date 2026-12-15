@@ -2402,18 +2402,25 @@ fn search_fts_terms(
         }
         sql.push_str("))");
     }
+    // Short terms filter the candidates before the rank cap, like the roles:
+    // after it, they searched only the 4000 best-ranked messages for the
+    // longer terms, and a common longer term left almost nothing to find.
+    if trigram {
+        for term in terms.iter().filter(|term| term.text.chars().count() < 3) {
+            sql.push_str(
+                " AND EXISTS (SELECT 1 FROM messages short_message
+                              WHERE short_message.id = msgs.rowid
+                                AND short_message.text LIKE ? ESCAPE '\\')",
+            );
+            args.push(Box::new(format!("%{}%", escape_like(&term.text))));
+        }
+    }
     sql.push_str(
         " ORDER BY rank LIMIT 4000) x
          JOIN messages m ON m.id = x.mid
          JOIN files f ON f.session_id = m.session_id
          WHERE 1=1",
     );
-    if trigram {
-        for term in terms.iter().filter(|term| term.text.chars().count() < 3) {
-            sql.push_str(" AND m.text LIKE ? ESCAPE '\\'");
-            args.push(Box::new(format!("%{}%", escape_like(&term.text))));
-        }
-    }
     if let Some(t) = filters.tool {
         sql.push_str(" AND f.tool = ?");
         args.push(Box::new(t.to_string()));
