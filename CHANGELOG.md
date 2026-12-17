@@ -6,6 +6,22 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+### Changed
+
+- Update walkdir from 2.5.1 to 3.0.0 (#187). The rewrite walks directories
+  relative to open file descriptors, so a directory renamed or replaced by a
+  symlink while it is being walked no longer fails the walk or gets followed.
+  Session discovery is unchanged: `sessionwiki scan` over 3,346 real sessions
+  and 14,167 subagent transcripts, reached through symlinked store roots,
+  printed the same output on both versions. A store with an unreadable
+  directory, a dangling `.jsonl` link and a symlinked project directory gave
+  the same sessions and the same warning.
+- Update rusqlite from 0.43.0 to 0.44.0 (#188), which moves the bundled SQLite
+  from 3.54.1 to 3.55.0. An index of 84 real sessions built by either version
+  answers 8 searches identically when read by either version, including
+  2-character terms on the LIKE path.
+- Update chrono from 0.4.45 to 0.4.46 (#189).
+
 ## [0.35.0] - 2026-12-15
 
 ### Added
