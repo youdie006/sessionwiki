@@ -7,12 +7,12 @@
     "url": "https://github.com/youdie006/sessionwiki",
     "source": "github"
   },
-  "version": "0.35.0",
+  "version": "0.35.1",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@youdie006/sessionwiki",
-      "version": "0.35.0",
+      "version": "0.35.1",
       "transport": {
         "type": "stdio"
       },
