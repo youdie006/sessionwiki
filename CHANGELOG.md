@@ -6,6 +6,8 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+## [0.35.1] - 2026-12-18
+
 ### Changed
 
 - Update walkdir from 2.5.1 to 3.0.0 (#187). The rewrite walks directories
