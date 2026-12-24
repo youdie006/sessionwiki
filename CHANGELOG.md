@@ -6,6 +6,14 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+### Changed
+
+- Update walkdir from 3.0.0 to 3.1.1 (#193), which reads file metadata with
+  `statx` on Linux. Session discovery is unchanged: `sessionwiki scan` over
+  4,314 real sessions printed the same output on both versions, and a store with
+  an unreadable directory, a dangling `.jsonl` link and a symlinked project
+  directory gave the same sessions.
+
 ## [0.35.1] - 2026-12-18
 
 ### Changed
