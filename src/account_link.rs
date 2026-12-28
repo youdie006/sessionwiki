@@ -267,10 +267,10 @@ mod tests {
         // The machine this was found on: claude-code has never been `use`d -
         // switching goes through swapdex's proxy, which writes `serve` - and
         // codex's last `use` is months older than its last serve.
-        let only_serves = vec![serve(200, "claude-code", "kong")];
+        let only_serves = vec![serve(200, "claude-code", "home")];
         assert_eq!(
             account_for(&only_serves, "claude-code", Some(&at(300))).as_deref(),
-            Some("kong"),
+            Some("home"),
             "190 serves naming three accounts is not 'no information'"
         );
 
