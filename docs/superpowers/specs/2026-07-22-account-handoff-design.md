@@ -73,7 +73,7 @@ making the transcript visible to account B.
 ## Division of labor
 
 - **swapdex** — knows which account has quota (`usage` already breaks down per
-  account: `@bsgong 5h: 606k / @rnd 5h: 1.2M`) and switches (`use`). "which B,
+  account: `@bureau 5h: 606k / @rnd 5h: 1.2M`) and switches (`use`). "which B,
   and switch to it".
 - **sessionwiki** — knows the session (file, project, tool) and can `migrate`
   (copy a transcript into a target store), `resume` (reopen in-tool), and `brief`
