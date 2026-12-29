@@ -8,6 +8,13 @@ semantic versioning once it reaches 1.0.
 
 ### Changed
 
+- Update tiny_http from 0.12.0 to 0.12.2, the server behind `sessionwiki web`,
+  after two advisories (RUSTSEC-2026-0729 and 0730). It refuses a request whose
+  length is ambiguous or that has a bare line break in a header now. Neither
+  could be used against `sessionwiki web`, which listens on this machine only,
+  reads only, and sends no header that comes from a request. All its pages gave
+  the same bytes on both versions. rustix is 1.1.7, for a flaw in calls that are
+  not made here (RUSTSEC-2026-0486).
 - Update walkdir from 3.0.0 to 3.1.1 (#193), which reads file metadata with
   `statx` on Linux. Session discovery is unchanged: `sessionwiki scan` over
   4,314 real sessions printed the same output on both versions, and a store with
