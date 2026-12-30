@@ -2700,11 +2700,26 @@ fn newest_hits_after(
 
     let mut done = std::collections::HashSet::new();
     let (mut hits, mut oldest) = (Vec::new(), None);
-    let (rest, newest) = messages.split_at(messages.len().saturating_sub(one_by_one));
-    for id in newest.iter().rev() {
+    let mut rest = messages;
+    let mut by_session = None;
+    while let Some((id, older)) = rest.split_last() {
         if hits.len() >= limit {
             return Ok((hits, oldest));
         }
+        if messages.len() - rest.len() == one_by_one {
+            let mut sessions = conn.prepare_cached(&format!(
+                "SELECT DISTINCT session_id FROM files WHERE {WANTED}"
+            ))?;
+            let sessions = sessions
+                .query_map(params![filters.tool, project], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            // Each session is a step at least.
+            if sessions.len() < rest.len() {
+                by_session = Some((sessions, *id));
+                break;
+            }
+        }
+        rest = older;
         let Some((session_id, role)) = of(*id)? else {
             continue;
         };
@@ -2722,34 +2737,16 @@ fn newest_hits_after(
         }
         done.insert(session_id);
     }
-    let Some(top) = rest.last().filter(|_| hits.len() < limit) else {
+    let Some((sessions, top)) = by_session else {
         return Ok((hits, oldest));
     };
 
     // The newest message left of each session, which the index of the sessions has.
-    let mut older = conn.prepare_cached(
-        "SELECT id FROM messages WHERE session_id = ?1 AND id <= ?2 ORDER BY id DESC",
-    )?;
-    let mut newest_of = |session_id: &str, top: i64| -> Result<Option<i64>> {
-        let mut rows = older.query(params![session_id, top])?;
-        while let Some(row) = rows.next()? {
-            let id = row.get(0)?;
-            if rest.binary_search(&id).is_ok() {
-                return Ok(Some(id));
-            }
-        }
-        Ok(None)
-    };
-    let mut wanted = conn.prepare_cached(&format!(
-        "SELECT DISTINCT session_id FROM files WHERE {WANTED}"
-    ))?;
-    let wanted = wanted
-        .query_map(params![filters.tool, project], |r| r.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut older = conn.prepare_cached(NEWEST_OF_SESSION)?;
     let mut newest = std::collections::BinaryHeap::new();
-    for session_id in wanted {
+    for session_id in sessions {
         if !done.contains(&session_id) {
-            if let Some(id) = newest_of(&session_id, *top)? {
+            if let Some(id) = newest_in_session(&mut older, &session_id, rest, top)? {
                 newest.push((id, session_id));
             }
         }
@@ -2766,13 +2763,39 @@ fn newest_hits_after(
             }
             Looked::OtherSession => {}
             Looked::OtherMessage => {
-                if let Some(id) = newest_of(&session_id, id - 1)? {
+                if let Some(id) = newest_in_session(&mut older, &session_id, rest, id - 1)? {
                     newest.push((id, session_id));
                 }
             }
         }
     }
     Ok((hits, oldest))
+}
+
+const NEWEST_OF_SESSION: &str =
+    "SELECT id FROM messages WHERE session_id = ?1 AND id <= ?2 ORDER BY id DESC LIMIT 1";
+
+/// The newest of `messages`, which are sorted by id, that is in a session and not after `top`.
+///
+/// It goes from a message of the one to the next older of the other. Those of a session are
+/// mostly in a row, so that is a few steps however long it is.
+fn newest_in_session(
+    older: &mut rusqlite::Statement<'_>,
+    session_id: &str,
+    messages: &[i64],
+    top: i64,
+) -> Result<Option<i64>> {
+    let up_to = |top: i64| &messages[..messages.partition_point(|id| *id <= top)];
+    let mut left = up_to(top);
+    while let Some(id) = left.last() {
+        let of_session = older.query_row(params![session_id, id], |r| r.get(0));
+        match of_session.optional()? {
+            Some(found) if found == *id => return Ok(Some(found)),
+            Some(older) => left = up_to(older),
+            None => break,
+        }
+    }
+    Ok(None)
 }
 
 /// What a message is for a search.
@@ -4051,6 +4074,36 @@ mod native_id_tests {
         assert!(!looks_like_native_prefix(""));
     }
 
+    /// A long session without a candidate must not be read from end to end.
+    #[test]
+    fn the_newest_in_a_session_takes_few_steps() {
+        let conn = Connection::open_in_memory().unwrap();
+        create_cache_schema(&conn).unwrap();
+        conn.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+             INSERT INTO messages(id, session_id, role, text)
+             SELECT i, CASE WHEN i IN (1, 2500, 5000) THEN 'short' ELSE 'long' END, 'user', 'ab'
+             FROM n",
+        )
+        .unwrap();
+        let mut older = conn.prepare(NEWEST_OF_SESSION).unwrap();
+        let mut of = |session: &str, messages: &[i64], top: i64| {
+            older.reset_status(rusqlite::StatementStatus::VmStep);
+            let id = newest_in_session(&mut older, session, messages, top).unwrap();
+            let steps = older.get_status(rusqlite::StatementStatus::VmStep);
+            assert!(steps < 200, "{steps} steps for {session} up to {top}");
+            id
+        };
+        assert_eq!(of("long", &[1, 2500, 5000], 5000), None);
+        assert_eq!(of("long", &[1, 7, 2500, 5000], 5000), Some(7));
+        assert_eq!(of("short", &[1, 7, 2500, 5000], 5000), Some(5000));
+        assert_eq!(of("short", &[1, 7, 2500, 5000], 4999), Some(2500));
+        assert_eq!(of("short", &[7, 4000], 5000), None);
+        assert_eq!(of("nobody", &[1, 2500, 5000], 5000), None);
+        assert_eq!(of("long", &[], 5000), None);
+        assert_eq!(of("long", &[7], 6), None);
+    }
+
     /// Looking at the newest message left of each session gives what one message after the
     /// other does.
     #[test]
@@ -4112,7 +4165,7 @@ mod native_id_tests {
                             (hits, oldest)
                         };
                         let expected = of(usize::MAX);
-                        for one_by_one in [0, 1, 7, 90] {
+                        for one_by_one in [0, 1, 7, 90, 470] {
                             assert_eq!(of(one_by_one), expected, "{limit} {tool:?} {project:?}");
                         }
                         found += expected.0.len();
