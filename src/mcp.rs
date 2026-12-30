@@ -1128,6 +1128,24 @@ mod tests {
         let note = v["result"]["content"][1]["text"].as_str().unwrap_or("");
         assert!(note.contains("only the newest"), "{v}");
 
+        // With as many hits as were asked for there is nothing to say.
+        c.execute_batch(
+            "INSERT INTO files(path, mtime, size, session_id, tool, project, msg_count, kind)
+             VALUES ('/fake/s2.jsonl', 0, 0, 's2', 'codex', '/proj', 1, 'main');
+             UPDATE messages SET session_id = 's2', text = '7'
+             WHERE id = (SELECT max(id) - 100000 FROM messages);",
+        )
+        .unwrap();
+        for (limit, blocks) in [(1, 1), (2, 2)] {
+            let (v, text) = tool("search_sessions", json!({"query": "7", "limit": limit}));
+            assert!(text.contains("s2"), "{text}");
+            assert_eq!(
+                v["result"]["content"].as_array().unwrap().len(),
+                blocks,
+                "{v}"
+            );
+        }
+
         for query in ["au", "4 au", "4 preflight"] {
             let (v, text) = tool("search_sessions", json!({"query": query}));
             assert!(

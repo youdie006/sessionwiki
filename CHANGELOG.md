@@ -15,8 +15,9 @@ semantic versioning once it reaches 1.0.
   for a common term. On an index of 21 GB with 5.2M messages `sessionwiki
   search` took 7 s instead of 82 s for `계정 정지` with a cold cache, and 1.5 s
   instead of 3.5 s with a warm one; for `db` it was 1.5 s instead of 23 s, and
-  0.04 s instead of 0.8 s. The results and their order are the same, and the
-  index is not rebuilt.
+  0.04 s instead of 0.8 s. The results and their order are the same, except
+  that a filter by tool or project now reaches past the newest 50,000 messages
+  with the term. The index is not rebuilt.
 - The `search_sessions` MCP tool searches every session for a term of two
   characters. It read the newest 200,000 messages only, and an older session
   was not found. With a cold cache it can take some seconds for a rare term.
