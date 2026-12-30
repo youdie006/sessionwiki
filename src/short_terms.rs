@@ -15,6 +15,12 @@ use rusqlite::{params, Connection, OptionalExtension};
 const CREATE_ENDS: &str = "CREATE INDEX IF NOT EXISTS idx_messages_end
      ON messages(lower(substr(text, -2)))";
 
+const MESSAGES_ENDING: &str = "SELECT id FROM messages INDEXED BY idx_messages_end
+     WHERE lower(substr(text, -2)) >= ?1 AND lower(substr(text, -2)) <= ?2";
+
+const NEXT_END: &str = "SELECT lower(substr(text, -2)) FROM messages INDEXED BY idx_messages_end
+     WHERE lower(substr(text, -2)) >= ?1 ORDER BY lower(substr(text, -2)) LIMIT 1";
+
 pub(crate) enum LookUp {
     /// The messages that contain all terms, oldest first, and possibly some that do not: the
     /// caller has to look at the text.
@@ -176,10 +182,7 @@ fn add_in_entries_ending_with(
 /// Add the messages that have the term as the last or the next to last of their characters, or
 /// as all of them.
 fn add_ending_with(conn: &Connection, term: &str, messages: &mut Messages) -> Result<bool> {
-    let mut range = conn.prepare_cached(
-        "SELECT id FROM messages INDEXED BY idx_messages_end
-         WHERE lower(substr(text, -2)) >= ?1 AND lower(substr(text, -2)) <= ?2",
-    )?;
+    let mut range = conn.prepare_cached(MESSAGES_ENDING)?;
     let mut add = |from: &str, to: &str| -> Result<bool> {
         let mut rows = range.query([from, to])?;
         while let Some(row) = rows.next()? {
@@ -195,10 +198,7 @@ fn add_ending_with(conn: &Connection, term: &str, messages: &mut Messages) -> Re
     if !add(term, &last_with(term))? {
         return Ok(false);
     }
-    let mut next = conn.prepare_cached(
-        "SELECT lower(substr(text, -2)) FROM messages INDEXED BY idx_messages_end
-         WHERE lower(substr(text, -2)) >= ?1 ORDER BY lower(substr(text, -2)) LIMIT 1",
-    )?;
+    let mut next = conn.prepare_cached(NEXT_END)?;
     after_any_character(
         term,
         |from| Ok(next.query_row([from], |r| r.get(0)).optional()?),
@@ -356,6 +356,25 @@ mod tests {
         assert_eq!(found(&conn, &["뷁", "말"], 9), Some((vec![3, 4, 5], true)));
         // The text is looked at for it if there is a longer one.
         assert_eq!(found(&conn, &["뷁", "말은"], 9), Some((vec![5], true)));
+    }
+
+    /// With another expression in it the results would be right, and take as long as before.
+    #[test]
+    fn the_index_of_the_ends_is_searched_and_not_read_from_end_to_end() {
+        let conn = index_of(&["뷁"], true);
+        for sql in [MESSAGES_ENDING, NEXT_END] {
+            let plan: String = conn
+                .query_row(&format!("EXPLAIN QUERY PLAN {sql}"), ["a", "b"], |r| {
+                    r.get("detail")
+                })
+                .or_else(|_| {
+                    conn.query_row(&format!("EXPLAIN QUERY PLAN {sql}"), ["a"], |r| {
+                        r.get("detail")
+                    })
+                })
+                .unwrap();
+            assert!(plan.starts_with("SEARCH messages"), "{plan}");
+        }
     }
 
     #[test]
