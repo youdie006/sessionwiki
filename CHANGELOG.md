@@ -6,6 +6,8 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+## [0.35.4] - 2026-12-30
+
 ### Fixed
 
 - A search for a single character (`돈`, `Q`) no longer reads every message, and
