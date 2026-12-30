@@ -34,14 +34,11 @@ pub(crate) fn messages_with<'a>(
             found.push((pair, messages));
         }
     }
-    if found.is_empty() {
-        return Ok(None);
-    }
     let mut both: Option<Vec<i64>> = None;
     for (pair, mut messages) in found {
-        add_ending_with(conn, &pair, &mut messages)?;
-        messages.sort_unstable();
-        messages.dedup();
+        if !add_ending_with(conn, &pair, &mut messages, most)? {
+            continue;
+        }
         if let Some(others) = &both {
             messages.retain(|id| others.binary_search(id).is_ok());
         }
@@ -90,8 +87,14 @@ fn beginning_with(conn: &Connection, pair: &str, most: usize) -> Result<Option<V
 }
 
 /// Add the messages with an entry that ends with `pair`. It can begin with any character, of
-/// which an index has some thousands: from one that is there it is a step to the next.
-fn add_ending_with(conn: &Connection, pair: &str, messages: &mut Vec<i64>) -> Result<()> {
+/// which an index has some thousands: from one that is there it is a step to the next. They
+/// are sorted then, unless there are more than `most`: whether it is worth it.
+fn add_ending_with(
+    conn: &Connection,
+    pair: &str,
+    messages: &mut Vec<i64>,
+    most: usize,
+) -> Result<bool> {
     let mut next =
         conn.prepare_cached("SELECT term FROM temp.sessionwiki_entries WHERE term >= ?1 LIMIT 1")?;
     let mut entry =
@@ -108,6 +111,13 @@ fn add_ending_with(conn: &Connection, pair: &str, messages: &mut Vec<i64>) -> Re
                 if messages.last() != Some(&id) {
                     messages.push(id);
                 }
+                // The same message can be there under several entries.
+                if messages.len() > 2 * most {
+                    sort(messages);
+                    if messages.len() > most {
+                        return Ok(false);
+                    }
+                }
             }
         }
         let first = found.chars().next().unwrap_or(c);
@@ -117,7 +127,13 @@ fn add_ending_with(conn: &Connection, pair: &str, messages: &mut Vec<i64>) -> Re
             (c..=char::MAX).nth(1)
         };
     }
-    Ok(())
+    sort(messages);
+    Ok(messages.len() <= most)
+}
+
+fn sort(messages: &mut Vec<i64>) {
+    messages.sort_unstable();
+    messages.dedup();
 }
 
 #[cfg(test)]
@@ -167,5 +183,13 @@ mod tests {
         // One that is everywhere as well.
         assert_eq!(found(&conn, &["계정"], 1), None);
         assert_eq!(found(&conn, &["계정", "전환"], 1), Some(vec![1]));
+    }
+
+    #[test]
+    fn a_term_that_most_messages_end_with_is_common_too() {
+        let conn = index_of(&["내 계정", "네 계정", "내계정", "내계정 네계정", "전환"]);
+        assert_eq!(found(&conn, &["계정"], 3), None);
+        // However often one message has it.
+        assert_eq!(found(&conn, &["계정"], 4), Some(vec![1, 2, 3, 4]));
     }
 }
