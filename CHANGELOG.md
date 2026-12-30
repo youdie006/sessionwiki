@@ -6,6 +6,8 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+## [0.35.2] - 2026-12-30
+
 ### Changed
 
 - Update tiny_http from 0.12.0 to 0.12.2, the server behind `sessionwiki web`,
