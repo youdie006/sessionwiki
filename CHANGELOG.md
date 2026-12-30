@@ -6,6 +6,8 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+## [0.35.3] - 2026-12-30
+
 ### Fixed
 
 - A search whose terms all have two characters or fewer (`계정 정지`, `db`), as
