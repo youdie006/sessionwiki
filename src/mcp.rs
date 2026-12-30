@@ -106,7 +106,7 @@ fn tools_list() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "Terms are ANDed within one message; double quotes make a phrase. With the default trigram tokenizer, phrases preserve whitespace, and terms shorter than 3 characters (most Korean nouns) cannot use the index: a query made only of such terms searches the newest messages and says so, while adding one term of 3 or more characters searches every session. Word tokenizers ignore whitespace between phrase words and index short terms."},
+                    "query": {"type": "string", "description": "Terms are ANDed within one message; double quotes make a phrase. With the default trigram tokenizer, phrases preserve whitespace, and a query made only of single characters searches the newest messages and says so, while one term of 2 or more characters (most Korean nouns have 2) searches every session. Word tokenizers ignore whitespace between phrase words and index short terms."},
                     "tool": {"type": "string", "description": "Restrict to one tool, e.g. codex."},
                     "project": {"type": "string", "description": "Restrict to a project (substring match)."},
                     "roles": {"type": "array", "items": {"type": "string", "enum": ["user", "assistant", "tool"]}, "minItems": 1, "description": "Restrict matches to these message roles."},
@@ -646,9 +646,9 @@ fn search_notes(terms: usize, no_hits: bool, newest_only: Option<usize>) -> Vec<
     let mut notes = Vec::new();
     if let Some(rows) = newest_only {
         notes.push(format!(
-            "Every term is shorter than 3 characters, which this index cannot look up, \
-             so only the newest {rows} messages were searched. Add a term of 3 or more \
-             characters to search every session."
+            "This index cannot look up terms this short, so only the newest {rows} \
+             messages were searched. Add a term of 3 or more characters to search every \
+             session."
         ));
     }
     if no_hits && terms > 1 {
@@ -1122,17 +1122,38 @@ mod tests {
             params![crate::index::SHORT_TERM_SCAN_ROWS as i64],
         )
         .unwrap();
-        let (v, text) = tool("search_sessions", json!({"query": "au"}));
+        let (v, text) = tool("search_sessions", json!({"query": "4"}));
         assert!(v["result"]["isError"] != true, "{v}");
         assert_eq!(text, "[]", "s1 is older than the window");
         let note = v["result"]["content"][1]["text"].as_str().unwrap_or("");
         assert!(note.contains("only the newest"), "{v}");
 
-        let (_, text) = tool("search_sessions", json!({"query": "au preflight"}));
-        assert!(
-            text.contains("s1"),
-            "a longer term searches every session: {text}"
-        );
+        // With as many hits as were asked for there is nothing to say.
+        c.execute_batch(
+            "INSERT INTO files(path, mtime, size, session_id, tool, project, msg_count, kind)
+             VALUES ('/fake/s2.jsonl', 0, 0, 's2', 'codex', '/proj', 1, 'main');
+             UPDATE messages SET session_id = 's2', text = '7'
+             WHERE id = (SELECT max(id) - 100000 FROM messages);",
+        )
+        .unwrap();
+        for (limit, blocks) in [(1, 1), (2, 2)] {
+            let (v, text) = tool("search_sessions", json!({"query": "7", "limit": limit}));
+            assert!(text.contains("s2"), "{text}");
+            assert_eq!(
+                v["result"]["content"].as_array().unwrap().len(),
+                blocks,
+                "{v}"
+            );
+        }
+
+        for query in ["au", "4 au", "4 preflight"] {
+            let (v, text) = tool("search_sessions", json!({"query": query}));
+            assert!(
+                text.contains("s1"),
+                "{query} searches every session: {text}"
+            );
+            assert_eq!(v["result"]["content"].as_array().unwrap().len(), 1, "{v}");
+        }
     }
 
     #[test]

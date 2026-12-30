@@ -589,41 +589,210 @@ fn mcp_guard_refuses_only_an_empty_query() {
     assert!(index::mcp_search_guard(&conn, "   ").unwrap().is_some());
 }
 
-/// A query made only of short terms reads the newest messages and stops,
-/// saying so; one with a longer term still searches the whole index.
+fn found_ids(hits: &[index::Hit]) -> Vec<&str> {
+    hits.iter().map(|h| h.row.session_id.as_str()).collect()
+}
+
+/// Terms of two characters are found in every session, however few messages the caller lets
+/// a search read. Only terms that the index cannot look up are bounded, and say so.
 #[test]
-fn a_bounded_short_term_search_reads_only_the_newest_messages() {
+fn a_bounded_search_reaches_the_oldest_message_for_two_characters() {
     let _guard = LOCK.lock().unwrap();
     let (conn, _) = fresh_index();
     seed_message(&conn, "oldest", "계정 전환 in the oldest session");
     seed_message(&conn, "middle", "계정 전환 in the middle session");
     seed_message(&conn, "newest", "계정 전환 in the newest session");
+    let bounded = |query: &str, limit: usize, rows: usize| {
+        index::search_bounded(&conn, query, limit, None, None, None, rows).unwrap()
+    };
 
-    let found = index::search_bounded(&conn, "계정 전환", 10, None, None, None, 2).unwrap();
-    let ids: Vec<_> = found
-        .hits
-        .iter()
-        .map(|h| h.row.session_id.as_str())
-        .collect();
-    assert_eq!(ids, ["newest", "middle"]);
-    assert_eq!(found.newest_only, Some(2));
+    let found = bounded("계정 전환", 10, 1);
+    assert_eq!(found_ids(&found.hits), ["newest", "middle", "oldest"]);
+    assert_eq!(found.newest_only, None);
     assert_eq!(found.terms, 2);
+    // One of them is enough.
+    let found = bounded("계정 in 전", 10, 1);
+    assert_eq!(found_ids(&found.hits), ["newest", "middle", "oldest"]);
+    assert_eq!(found.newest_only, None);
 
+    // A single character is not.
+    let found = bounded("계", 10, 2);
+    assert_eq!(found_ids(&found.hits), ["newest", "middle"]);
+    assert_eq!(found.newest_only, Some(2));
     // Everything fits in the window: nothing was left unread.
-    let found = index::search_bounded(&conn, "계정 전환", 10, None, None, None, 3).unwrap();
-    assert_eq!(found.hits.len(), 3);
+    assert_eq!(bounded("계", 10, 3).newest_only, None);
+    // Nor is there anything to say if there are as many as were asked for.
+    let found = bounded("계", 2, 2);
+    assert_eq!(found_ids(&found.hits), ["newest", "middle"]);
     assert_eq!(found.newest_only, None);
 
     // A term of three or more characters goes through the index, unbounded.
-    let found = index::search_bounded(&conn, "계정 session", 10, None, None, None, 1).unwrap();
+    let found = bounded("계정 session", 10, 1);
     assert_eq!(found.hits.len(), 3);
     assert_eq!(found.newest_only, None);
 
     // The bound only applies under trigram; a word tokenizer indexes short words.
     index::set_tokenizer_spec(&conn, "unicode61").unwrap();
-    let found = index::search_bounded(&conn, "계정", 10, None, None, None, 1).unwrap();
+    let found = bounded("계정", 10, 1);
     assert_eq!(found.hits.len(), 3);
     assert_eq!(found.newest_only, None);
+}
+
+/// The index has no entry for the end of a message, nor for a message of two characters.
+#[test]
+fn two_characters_are_found_at_the_end_of_a_message_and_as_all_of_it() {
+    let _guard = LOCK.lock().unwrap();
+    let (conn, _) = fresh_index();
+    for (id, text) in [
+        ("start", "계정 전환"),
+        ("end", "나의 계정"),
+        ("after-a-newline", "a\n계정"),
+        ("after-an-emoji", "\u{1F642}계정"),
+        ("whole", "계정"),
+        ("three", "내계정"),
+        ("other", "계좌 정지"),
+        ("empty", ""),
+    ] {
+        seed_message(&conn, id, text);
+    }
+    let found = index::search_bounded(&conn, "계정", 10, None, None, None, 1).unwrap();
+    assert_eq!(
+        found_ids(&found.hits),
+        [
+            "three",
+            "whole",
+            "after-an-emoji",
+            "after-a-newline",
+            "end",
+            "start"
+        ]
+    );
+    // The newest one counts, also if the index has the older ones only.
+    seed_message(&conn, "start", "계정");
+    let found = index::search_bounded(&conn, "계정", 1, None, None, None, 1).unwrap();
+    assert_eq!(found_ids(&found.hits), ["start"]);
+    assert_eq!(found.hits[0].snippet, "\u{2}계정\u{3}");
+}
+
+/// Random messages and queries of short terms, against a plain walk over the messages: the
+/// newest matching message of each session, the newest session first.
+#[test]
+fn short_terms_find_what_a_walk_over_every_message_finds() {
+    // Letters with a case, one that folds to an ASCII letter, wildcards, and wide characters.
+    const LETTERS: [char; 17] = [
+        '계',
+        '정',
+        '전',
+        'a',
+        'A',
+        'b',
+        'k',
+        '\u{212A}',
+        'é',
+        'É',
+        '%',
+        '_',
+        '語',
+        '\u{1F642}',
+        '\\',
+        ' ',
+        '\n',
+    ];
+    let _guard = LOCK.lock().unwrap();
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut below = move |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    fn plain(hits: &[index::Hit]) -> Vec<(&str, &str, String)> {
+        let of = |h: &index::Hit| h.snippet.replace(['\u{2}', '\u{3}'], "");
+        hits.iter()
+            .map(|h| (h.row.session_id.as_str(), h.role.as_str(), of(h)))
+            .collect()
+    }
+    let roles = [Role::User, Role::Assistant, Role::Tool];
+    let mut compared = 0;
+    for round in 0..4 {
+        let (conn, _) = fresh_index();
+        if round == 3 {
+            // Not every index folds the case.
+            index::set_tokenizer_spec(&conn, "trigram case_sensitive 1").unwrap();
+        }
+        let mut messages: Vec<(String, Role, String)> = Vec::new();
+        for _ in 0..500 {
+            let id = format!("s{:02}", below(40));
+            let role = roles[below(3)];
+            let length = below(9);
+            let text: String = (0..length).map(|_| LETTERS[below(LETTERS.len())]).collect();
+            seed_role_message(&conn, &id, role, &text);
+            messages.push((id, role, text));
+        }
+        conn.execute(
+            "UPDATE files SET tool = 'other', project = '/else' WHERE session_id < 's10'",
+            [],
+        )
+        .unwrap();
+        for _ in 0..120 {
+            let terms: Vec<String> = (0..1 + below(3))
+                .map(|_| {
+                    let length = 1 + usize::from(below(4) > 0);
+                    (0..length)
+                        .map(|_| LETTERS[below(LETTERS.len() - 2)])
+                        .collect()
+                })
+                .collect();
+            let limit = 1 + below(12);
+            let role = (below(3) == 0).then(|| [roles[below(3)]]);
+            let (tool, project) = match below(4) {
+                0 => (Some("other"), None),
+                1 => (None, Some("sear")),
+                _ => (None, None),
+            };
+            let has = |text: &str, term: &str| {
+                // A query is composed first, which makes a K of the Kelvin sign.
+                let term = term.replace('\u{212A}', "k").to_ascii_lowercase();
+                text.to_ascii_lowercase().contains(&term)
+            };
+            let mut expected: Vec<(&str, &str, String)> = Vec::new();
+            for (id, said_by, text) in messages.iter().rev() {
+                let other = id.as_str() < "s10";
+                if expected.len() < limit
+                    && !expected.iter().any(|(seen, ..)| seen == id)
+                    && role.is_none_or(|role| role[0] == *said_by)
+                    && (tool.is_none() || other)
+                    && (project.is_none() || !other)
+                    && terms.iter().all(|term| has(text, term))
+                {
+                    expected.push((id, said_by.label(), text.replace('\n', " ")));
+                }
+            }
+            let query = terms.join(" ");
+            let roles = role.as_ref().map(|role| role.as_slice());
+            let hits =
+                index::search_with_roles(&conn, &query, limit, tool, project, roles).unwrap();
+            assert_eq!(
+                plain(&hits),
+                expected,
+                "{query:?} limit {limit} {tool:?} {project:?}"
+            );
+            compared += usize::from(!expected.is_empty());
+
+            let found =
+                index::search_bounded(&conn, &query, limit, tool, project, roles, 20).unwrap();
+            if found.newest_only.is_none() {
+                assert_eq!(
+                    plain(&found.hits),
+                    expected,
+                    "{query:?}: it says that is all"
+                );
+            } else {
+                assert!(expected.starts_with(&plain(&found.hits)), "{query:?}");
+            }
+        }
+    }
+    assert!(compared > 150, "{compared} queries had anything to find");
 }
 
 #[test]
