@@ -21,6 +21,10 @@ semantic versioning once it reaches 1.0.
   nothing else changes, and earlier versions can go on using the same file. The
   MCP tool makes it behind its answer, and says that it searched the newest
   messages only until then.
+- A search for a common term of one or two characters in the sessions of a
+  seldom used tool or project (`사용 --tool gemini`) looks at the sessions that
+  the filter lets through, and not at all newer messages with the term: 0.2 s
+  instead of 2 s with a warm cache on the same index.
 
 ## [0.35.3] - 2026-12-30
 
