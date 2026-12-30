@@ -1,5 +1,6 @@
 use crate::adapters::{self, Adapter};
 use crate::model::Role;
+use crate::short_terms::LookUp;
 use anyhow::{Context, Result};
 use rusqlite::{params, types::ValueRef, Connection, OptionalExtension};
 use serde::Serialize;
@@ -574,7 +575,7 @@ fn create_cache_schema_with_tokenizer(conn: &Connection, tokenizer: &str) -> Res
     if !msgs_exists {
         conn.execute_batch("INSERT INTO msgs(msgs) VALUES('rebuild');")?;
     }
-    Ok(())
+    crate::short_terms::index_ends_of_none(conn)
 }
 
 fn cache_schema_needs_work(conn: &Connection) -> Result<bool> {
@@ -2309,6 +2310,17 @@ pub struct BoundedSearch {
     /// stopped at this many of the newest messages, with older ones unread and
     /// fewer hits than were asked for.
     pub newest_only: Option<usize>,
+    /// Set with `newest_only` if the same search would cover every message
+    /// after [`index_message_ends`].
+    pub index_would_help: bool,
+}
+
+/// Make the index that a search for a single character needs, unless it is
+/// there. It is small, and what an earlier version made does not have it. This
+/// reads every message once, and keeps others from writing for a small part of
+/// that time. Returns whether it is there now.
+pub fn index_message_ends(conn: &Connection) -> Result<bool> {
+    crate::short_terms::index_ends(conn)
 }
 
 /// [`search_with_roles`] for a caller that cannot wait on a full scan: a query
@@ -2362,6 +2374,7 @@ fn search_filtered(
         hits,
         terms: terms.len(),
         newest_only,
+        index_would_help: false,
     };
     if terms.is_empty() || filters.roles.is_some_and(|roles| roles.is_empty()) {
         return Ok(found(Vec::new(), None));
@@ -2376,8 +2389,24 @@ fn search_filtered(
             return Ok(found(hits, None));
         }
         // With options the index can spell the terms in another way.
+        let mut index_would_help = false;
         if tokenizer == DEFAULT_FTS_TOKENIZER {
-            if let Some(hits) = search_short_terms(conn, &terms, limit, filters)? {
+            let texts = || terms.iter().map(|term| term.text.as_str());
+            let mut look_up = crate::short_terms::look_up(conn, texts(), COMMON_TERM)?;
+            if matches!(look_up, LookUp::NeedsEnds) {
+                // To read every message for the index takes as long as to search them.
+                if short_scan_rows.is_none() && index_message_ends(conn)? {
+                    look_up = crate::short_terms::look_up(conn, texts(), COMMON_TERM)?;
+                } else {
+                    index_would_help = short_scan_rows.is_some();
+                }
+            }
+            if let LookUp::Found {
+                messages,
+                with_tiny,
+            } = look_up
+            {
+                let hits = search_messages(conn, messages, with_tiny, &terms, limit, filters)?;
                 return Ok(found(hits, None));
             }
         }
@@ -2394,7 +2423,10 @@ fn search_filtered(
                 .then_some(rows),
             _ => None,
         };
-        return Ok(found(hits, newest_only));
+        return Ok(BoundedSearch {
+            index_would_help: index_would_help && newest_only.is_some(),
+            ..found(hits, newest_only)
+        });
     }
     let fts_terms: Vec<SearchTerm> = if trigram {
         terms
@@ -2531,24 +2563,21 @@ fn search_fts_terms(
     Ok(out)
 }
 
-/// Search for short terms by the entries that the trigram index has for them, or `None` if
-/// it has none to go by. It finds what [`search_like`] finds without reading every message:
-/// the text decides, and the index says where to look.
-fn search_short_terms(
+/// The newest hits in `messages`, which the index gave for short terms. It finds what
+/// [`search_like`] finds without reading every message: the text decides, and the index says
+/// where to look.
+fn search_messages(
     conn: &Connection,
+    mut messages: Vec<i64>,
+    with_tiny: bool,
     terms: &[SearchTerm],
     limit: usize,
     filters: SearchFilters<'_>,
-) -> Result<Option<Vec<Hit>>> {
-    let texts = terms.iter().map(|term| term.text.as_str());
-    let Some(mut messages) = crate::short_terms::messages_with(conn, texts, COMMON_TERM)? else {
-        return Ok(None);
-    };
+) -> Result<Vec<Hit>> {
     let (mut hits, oldest) = newest_hits(conn, &messages, terms, limit, filters)?;
-    // A message of one or two characters has no entry. It matters only if it is newer than
-    // the last hit, or if there are fewer than were asked for.
-    let texts = terms.iter().map(|term| term.text.as_str());
-    let after = if !crate::short_terms::may_be_all_of_a_message(texts) {
+    // A message of one or two characters matters only if it is newer than the last hit, or if
+    // there are fewer than were asked for.
+    let after = if with_tiny {
         i64::MAX
     } else {
         oldest.filter(|_| hits.len() >= limit).unwrap_or(0)
@@ -2571,7 +2600,7 @@ fn search_short_terms(
         hits = newest_hits(conn, &messages, terms, limit, filters)?.0;
     }
     crate::account_link::annotate(hits.iter_mut().map(|hit| &mut hit.row));
-    Ok(Some(hits))
+    Ok(hits)
 }
 
 /// How many of the newest messages are read before the index is asked for short terms.
@@ -2602,43 +2631,49 @@ fn newest_hits(
     limit: usize,
     filters: SearchFilters<'_>,
 ) -> Result<(Vec<Hit>, Option<i64>)> {
+    newest_hits_after(conn, messages, terms, limit, filters, ONE_BY_ONE)
+}
+
+/// After this many messages without enough hits they are looked at by session. A common term
+/// can be in hundreds of thousands of messages, and a filter leave a few sessions of them.
+const ONE_BY_ONE: usize = 5_000;
+
+fn newest_hits_after(
+    conn: &Connection,
+    messages: &[i64],
+    terms: &[SearchTerm],
+    limit: usize,
+    filters: SearchFilters<'_>,
+    one_by_one: usize,
+) -> Result<(Vec<Hit>, Option<i64>)> {
     let mut of = conn.prepare_cached("SELECT session_id, role FROM messages WHERE id = ?1")?;
+    let mut of = |id: i64| -> Result<Option<(String, String)>> {
+        Ok(of
+            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?)
+    };
     let mut text_of = conn.prepare_cached(&has_terms_sql(terms))?;
-    let mut session = conn.prepare_cached(
+    const WANTED: &str =
+        "(?1 IS NULL OR tool = ?1) AND (?2 IS NULL OR project LIKE ?2 ESCAPE '\\')";
+    let mut session = conn.prepare_cached(&format!(
         "SELECT session_id, tool, path, project, title, started, msg_count, kind,
                 (archived_at IS NOT NULL)
-         FROM files
-         WHERE session_id = ?1 AND (?2 IS NULL OR tool = ?2)
-           AND (?3 IS NULL OR project LIKE ?3 ESCAPE '\\')
-         LIMIT 1",
-    )?;
+         FROM files WHERE session_id = ?3 AND {WANTED} LIMIT 1"
+    ))?;
     let project = filters
         .project
         .map(|p| format!("%{}%", escape_like(&crate::util::nfc(p))));
-    let mut done = std::collections::HashSet::new();
-    let (mut hits, mut oldest) = (Vec::new(), None);
-    for id in messages.iter().rev() {
-        if hits.len() >= limit {
-            break;
-        }
-        let said = of.query_row([id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        });
-        let Some((session_id, role)) = said.optional()? else {
-            continue;
-        };
+    let mut hit = |id: i64, session_id: &str, role: String| -> Result<Looked> {
         let wanted = |roles: &[Role]| roles.iter().any(|wanted| wanted.label() == role);
-        if done.contains(&session_id) || !filters.roles.is_none_or(wanted) {
-            continue;
+        if !filters.roles.is_none_or(wanted) {
+            return Ok(Looked::OtherMessage);
         }
-        let args = rusqlite::params_from_iter(has_terms_args(*id, terms));
-        let Some(text) = text_of
-            .query_row(args, |r| r.get::<_, String>(0))
-            .optional()?
-        else {
-            continue;
+        let args = rusqlite::params_from_iter(has_terms_args(id, terms));
+        let text = text_of.query_row(args, |r| r.get::<_, String>(0));
+        let Some(text) = text.optional()? else {
+            return Ok(Looked::OtherMessage);
         };
-        let row = session.query_row(params![session_id, filters.tool, project], |r| {
+        let row = session.query_row(params![filters.tool, project, session_id], |r| {
             Ok(SessionRow {
                 last_active: None,
                 session_id: r.get(0)?,
@@ -2656,15 +2691,120 @@ fn newest_hits(
                 account: None,
             })
         });
-        // One that the filters leave out is not looked at again either.
+        let snippet = snippet_around(&text, terms);
+        Ok(match row.optional()? {
+            Some(row) => Looked::Hit(Box::new(Hit { row, role, snippet })),
+            None => Looked::OtherSession,
+        })
+    };
+
+    let mut done = std::collections::HashSet::new();
+    let (mut hits, mut oldest) = (Vec::new(), None);
+    let mut rest = messages;
+    let mut by_session = None;
+    while let Some((id, older)) = rest.split_last() {
+        if hits.len() >= limit {
+            return Ok((hits, oldest));
+        }
+        if messages.len() - rest.len() == one_by_one {
+            let mut sessions = conn.prepare_cached(&format!(
+                "SELECT DISTINCT session_id FROM files WHERE {WANTED}"
+            ))?;
+            let sessions = sessions
+                .query_map(params![filters.tool, project], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            // Each session is a step at least.
+            if sessions.len() < rest.len() {
+                by_session = Some((sessions, *id));
+                break;
+            }
+        }
+        rest = older;
+        let Some((session_id, role)) = of(*id)? else {
+            continue;
+        };
+        if done.contains(&session_id) {
+            continue;
+        }
+        match hit(*id, &session_id, role)? {
+            Looked::OtherMessage => continue,
+            // One that the filters leave out is not looked at again either.
+            Looked::OtherSession => {}
+            Looked::Hit(found) => {
+                hits.push(*found);
+                oldest = Some(*id);
+            }
+        }
         done.insert(session_id);
-        if let Some(row) = row.optional()? {
-            let snippet = snippet_around(&text, terms);
-            hits.push(Hit { row, role, snippet });
-            oldest = Some(*id);
+    }
+    let Some((sessions, top)) = by_session else {
+        return Ok((hits, oldest));
+    };
+
+    // The newest message left of each session, which the index of the sessions has.
+    let mut older = conn.prepare_cached(NEWEST_OF_SESSION)?;
+    let mut newest = std::collections::BinaryHeap::new();
+    for session_id in sessions {
+        if !done.contains(&session_id) {
+            if let Some(id) = newest_in_session(&mut older, &session_id, rest, top)? {
+                newest.push((id, session_id));
+            }
+        }
+    }
+    while hits.len() < limit {
+        let Some((id, session_id)) = newest.pop() else {
+            break;
+        };
+        let role = of(id)?.map(|(_, role)| role).unwrap_or_default();
+        match hit(id, &session_id, role)? {
+            Looked::Hit(found) => {
+                hits.push(*found);
+                oldest = Some(id);
+            }
+            Looked::OtherSession => {}
+            Looked::OtherMessage => {
+                if let Some(id) = newest_in_session(&mut older, &session_id, rest, id - 1)? {
+                    newest.push((id, session_id));
+                }
+            }
         }
     }
     Ok((hits, oldest))
+}
+
+const NEWEST_OF_SESSION: &str =
+    "SELECT id FROM messages WHERE session_id = ?1 AND id <= ?2 ORDER BY id DESC LIMIT 1";
+
+/// The newest of `messages`, which are sorted by id, that is in a session and not after `top`.
+///
+/// It goes from a message of the one to the next older of the other. Those of a session are
+/// mostly in a row, so that is a few steps however long it is.
+fn newest_in_session(
+    older: &mut rusqlite::Statement<'_>,
+    session_id: &str,
+    messages: &[i64],
+    top: i64,
+) -> Result<Option<i64>> {
+    let up_to = |top: i64| &messages[..messages.partition_point(|id| *id <= top)];
+    let mut left = up_to(top);
+    while let Some(id) = left.last() {
+        let of_session = older.query_row(params![session_id, id], |r| r.get(0));
+        match of_session.optional()? {
+            Some(found) if found == *id => return Ok(Some(found)),
+            Some(older) => left = up_to(older),
+            None => break,
+        }
+    }
+    Ok(None)
+}
+
+/// What a message is for a search.
+enum Looked {
+    Hit(Box<Hit>),
+    /// Not one with the terms or the role; another one of the session can be.
+    OtherMessage,
+    /// The filters leave its session out.
+    OtherSession,
 }
 
 /// Substring search for terms below the trigram tokenizer's three-character
@@ -2673,7 +2813,7 @@ fn newest_hits(
 /// Perf: SQLite scans messages to find matching rows, then the newest 50,000
 /// matches reach session grouping. A session with no match among those newest
 /// candidates can be missed. With trigram, the unified search dispatcher uses
-/// this only when every term is short and [`search_short_terms`] has nothing to
+/// this only when every term is short and `short_terms` has nothing to
 /// go by; any longer term stays on FTS. Other tokenizer specs use FTS for short
 /// terms too. LIKE has no rank, so results are ordered by recency.
 pub fn search_like(
@@ -3932,6 +4072,108 @@ mod native_id_tests {
         assert!(!looks_like_native_prefix("zzz"));
         assert!(!looks_like_native_prefix("a1"));
         assert!(!looks_like_native_prefix(""));
+    }
+
+    /// A long session without a candidate must not be read from end to end.
+    #[test]
+    fn the_newest_in_a_session_takes_few_steps() {
+        let conn = Connection::open_in_memory().unwrap();
+        create_cache_schema(&conn).unwrap();
+        conn.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+             INSERT INTO messages(id, session_id, role, text)
+             SELECT i, CASE WHEN i IN (1, 2500, 5000) THEN 'short' ELSE 'long' END, 'user', 'ab'
+             FROM n",
+        )
+        .unwrap();
+        let mut older = conn.prepare(NEWEST_OF_SESSION).unwrap();
+        let mut of = |session: &str, messages: &[i64], top: i64| {
+            older.reset_status(rusqlite::StatementStatus::VmStep);
+            let id = newest_in_session(&mut older, session, messages, top).unwrap();
+            let steps = older.get_status(rusqlite::StatementStatus::VmStep);
+            assert!(steps < 200, "{steps} steps for {session} up to {top}");
+            id
+        };
+        assert_eq!(of("long", &[1, 2500, 5000], 5000), None);
+        assert_eq!(of("long", &[1, 7, 2500, 5000], 5000), Some(7));
+        assert_eq!(of("short", &[1, 7, 2500, 5000], 5000), Some(5000));
+        assert_eq!(of("short", &[1, 7, 2500, 5000], 4999), Some(2500));
+        assert_eq!(of("short", &[7, 4000], 5000), None);
+        assert_eq!(of("nobody", &[1, 2500, 5000], 5000), None);
+        assert_eq!(of("long", &[], 5000), None);
+        assert_eq!(of("long", &[7], 6), None);
+    }
+
+    /// Looking at the newest message left of each session gives what one message after the
+    /// other does.
+    #[test]
+    fn hits_are_the_same_by_message_and_by_session() {
+        let conn = Connection::open_in_memory().unwrap();
+        create_cache_schema(&conn).unwrap();
+        let mut state = 88172645463325252_u64;
+        let mut below = move |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        for n in 0..30 {
+            conn.execute(
+                "INSERT INTO files(path, mtime, size, session_id, tool, project, msg_count, kind)
+                 VALUES (?1, 0, 0, ?1, ?2, ?3, 1, 'main')",
+                params![
+                    format!("s{n}"),
+                    ["a", "b"][n % 2],
+                    ["/x", "/y", "/z"][n % 3]
+                ],
+            )
+            .unwrap();
+        }
+        let roles = [Role::User, Role::Assistant, Role::Tool];
+        for _ in 0..600 {
+            // Some of a session that has no file.
+            let session = format!("s{}", below(33));
+            let role = roles[below(3) as usize].label();
+            let text = ["ab", "a", "b", "xaby"][below(4) as usize];
+            conn.execute(
+                "INSERT INTO messages(session_id, role, text) VALUES (?1, ?2, ?3)",
+                params![session, role, text],
+            )
+            .unwrap();
+        }
+        // Not every candidate is there, and not each has the term.
+        let all: Vec<i64> = (1..=610).filter(|id| id % 5 != 0).collect();
+        let terms = parse_search_terms("ab");
+        let mut found = 0;
+        for limit in [0, 1, 4, 100] {
+            for tool in [None, Some("a"), Some("none")] {
+                for project in [None, Some("x")] {
+                    for roles in [None, Some(&roles[..1]), Some(&roles[1..])] {
+                        let filters = SearchFilters {
+                            tool,
+                            project,
+                            roles,
+                        };
+                        let of = |one_by_one: usize| {
+                            let (hits, oldest) =
+                                newest_hits_after(&conn, &all, &terms, limit, filters, one_by_one)
+                                    .unwrap();
+                            let hits: Vec<_> = hits
+                                .into_iter()
+                                .map(|h| (h.row.session_id, h.role, h.snippet))
+                                .collect();
+                            (hits, oldest)
+                        };
+                        let expected = of(usize::MAX);
+                        for one_by_one in [0, 1, 7, 90, 470] {
+                            assert_eq!(of(one_by_one), expected, "{limit} {tool:?} {project:?}");
+                        }
+                        found += expected.0.len();
+                    }
+                }
+            }
+        }
+        assert!(found > 200, "{found}");
     }
 
     #[test]

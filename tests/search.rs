@@ -615,7 +615,11 @@ fn a_bounded_search_reaches_the_oldest_message_for_two_characters() {
     assert_eq!(found_ids(&found.hits), ["newest", "middle", "oldest"]);
     assert_eq!(found.newest_only, None);
 
-    // A single character is not.
+    // A single character needs the index of how messages end, which an older index has not.
+    let found = bounded("계", 10, 1);
+    assert_eq!(found_ids(&found.hits), ["newest", "middle", "oldest"]);
+    assert_eq!(found.newest_only, None);
+    without_ends(&conn);
     let found = bounded("계", 10, 2);
     assert_eq!(found_ids(&found.hits), ["newest", "middle"]);
     assert_eq!(found.newest_only, Some(2));
@@ -636,6 +640,106 @@ fn a_bounded_search_reaches_the_oldest_message_for_two_characters() {
     let found = bounded("계정", 10, 1);
     assert_eq!(found.hits.len(), 3);
     assert_eq!(found.newest_only, None);
+}
+
+/// As an earlier version has made it.
+fn without_ends(conn: &Connection) {
+    conn.execute_batch("DROP INDEX IF EXISTS idx_messages_end")
+        .unwrap();
+}
+
+fn has_ends(conn: &Connection) -> bool {
+    conn.prepare("SELECT 1 FROM sqlite_master WHERE name = 'idx_messages_end'")
+        .unwrap()
+        .exists([])
+        .unwrap()
+}
+
+/// Wherever it is in the message, in either case.
+#[test]
+fn a_single_character_is_found_in_every_session() {
+    let _guard = LOCK.lock().unwrap();
+    let (conn, _) = fresh_index();
+    for (id, text) in [
+        ("first", "뷁이다"),
+        ("next-to-last", "그 뷁!"),
+        ("last", "이건 뷁"),
+        ("last-of-two", "a뷁"),
+        ("first-of-two", "뷁b"),
+        ("alone", "뷁"),
+        ("other", "이건 북"),
+        ("empty", ""),
+        ("upper", "vitamin Q"),
+        ("lower", "q&a"),
+    ] {
+        seed_message(&conn, id, text);
+    }
+    let bounded = |query: &str| {
+        let found = index::search_bounded(&conn, query, 10, None, None, None, 1).unwrap();
+        assert_eq!(found.newest_only, None, "{query}");
+        found_ids(&found.hits)
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let all = [
+        "alone",
+        "first-of-two",
+        "last-of-two",
+        "last",
+        "next-to-last",
+        "first",
+    ];
+    assert_eq!(bounded("뷁"), all);
+    assert_eq!(bounded("Q"), ["lower", "upper"]);
+    assert_eq!(bounded("이 뷁"), ["last", "first"]);
+    assert_eq!(bounded("뷁 없"), [""; 0]);
+}
+
+/// A search that would have to read every message makes the index of how they end, once. One
+/// that cannot, as somebody else is writing or it may only read, finds the same without.
+#[test]
+fn a_search_for_a_single_character_makes_its_index_if_it_can() {
+    let _guard = LOCK.lock().unwrap();
+    let (conn, _) = fresh_index();
+    seed_message(&conn, "oldest", "이건 뷁");
+    seed_message(&conn, "newest", "다른 말");
+    let ids = |conn: &Connection, query: &str| -> Vec<String> {
+        let hits = index::search(conn, query, 10, None, None).unwrap();
+        found_ids(&hits).into_iter().map(str::to_owned).collect()
+    };
+
+    // Nothing is made for what is found without it.
+    without_ends(&conn);
+    let one = index::search(&conn, "말", 1, None, None).unwrap();
+    assert_eq!(found_ids(&one), ["newest"]);
+    assert_eq!(ids(&conn, "건 뷁이 이건"), [""; 0]);
+    assert_eq!(ids(&conn, "이건"), ["oldest"]);
+    assert!(!has_ends(&conn));
+
+    let writer = index::open().unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let began = std::time::Instant::now();
+    assert_eq!(ids(&conn, "뷁"), ["oldest"]);
+    assert!(began.elapsed().as_secs() < 3, "it waited for the writer");
+    assert!(!has_ends(&conn));
+    writer.execute_batch("ROLLBACK").unwrap();
+
+    let reader = index::open_readonly().unwrap();
+    assert_eq!(ids(&reader, "뷁"), ["oldest"]);
+    assert!(!has_ends(&conn));
+
+    // One that may read a part only does not make it either, and says that it would help.
+    let found = index::search_bounded(&conn, "뷁", 10, None, None, None, 1).unwrap();
+    assert!(found.hits.is_empty() && found.index_would_help);
+    assert_eq!(found.newest_only, Some(1));
+    assert!(!has_ends(&conn));
+
+    assert_eq!(ids(&conn, "뷁"), ["oldest"]);
+    assert!(has_ends(&conn));
+    let found = index::search_bounded(&reader, "뷁", 10, None, None, None, 1).unwrap();
+    assert_eq!(found_ids(&found.hits), ["oldest"]);
+    assert!(!found.index_would_help);
 }
 
 /// The index has no entry for the end of a message, nor for a message of two characters.
@@ -672,6 +776,12 @@ fn two_characters_are_found_at_the_end_of_a_message_and_as_all_of_it() {
     let found = index::search_bounded(&conn, "계정", 1, None, None, None, 1).unwrap();
     assert_eq!(found_ids(&found.hits), ["start"]);
     assert_eq!(found.hits[0].snippet, "\u{2}계정\u{3}");
+    // The same without the index of how messages end.
+    let with = index::search_bounded(&conn, "계정", 10, None, None, None, 1).unwrap();
+    without_ends(&conn);
+    let without = index::search_bounded(&conn, "계정", 10, None, None, None, 1).unwrap();
+    assert_eq!(found_ids(&with.hits), found_ids(&without.hits));
+    assert_eq!(with.hits.len(), 6);
 }
 
 /// Random messages and queries of short terms, against a plain walk over the messages: the
@@ -769,6 +879,9 @@ fn short_terms_find_what_a_walk_over_every_message_finds() {
                 }
             }
             let query = terms.join(" ");
+            if round == 1 {
+                without_ends(&conn);
+            }
             let roles = role.as_ref().map(|role| role.as_slice());
             let hits =
                 index::search_with_roles(&conn, &query, limit, tool, project, roles).unwrap();
@@ -779,6 +892,9 @@ fn short_terms_find_what_a_walk_over_every_message_finds() {
             );
             compared += usize::from(!expected.is_empty());
 
+            if round == 1 {
+                without_ends(&conn);
+            }
             let found =
                 index::search_bounded(&conn, &query, limit, tool, project, roles, 20).unwrap();
             if found.newest_only.is_none() {
