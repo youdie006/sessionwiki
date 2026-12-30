@@ -2631,43 +2631,49 @@ fn newest_hits(
     limit: usize,
     filters: SearchFilters<'_>,
 ) -> Result<(Vec<Hit>, Option<i64>)> {
+    newest_hits_after(conn, messages, terms, limit, filters, ONE_BY_ONE)
+}
+
+/// After this many messages without enough hits they are looked at by session. A common term
+/// can be in hundreds of thousands of messages, and a filter leave a few sessions of them.
+const ONE_BY_ONE: usize = 5_000;
+
+fn newest_hits_after(
+    conn: &Connection,
+    messages: &[i64],
+    terms: &[SearchTerm],
+    limit: usize,
+    filters: SearchFilters<'_>,
+    one_by_one: usize,
+) -> Result<(Vec<Hit>, Option<i64>)> {
     let mut of = conn.prepare_cached("SELECT session_id, role FROM messages WHERE id = ?1")?;
+    let mut of = |id: i64| -> Result<Option<(String, String)>> {
+        Ok(of
+            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?)
+    };
     let mut text_of = conn.prepare_cached(&has_terms_sql(terms))?;
-    let mut session = conn.prepare_cached(
+    const WANTED: &str =
+        "(?1 IS NULL OR tool = ?1) AND (?2 IS NULL OR project LIKE ?2 ESCAPE '\\')";
+    let mut session = conn.prepare_cached(&format!(
         "SELECT session_id, tool, path, project, title, started, msg_count, kind,
                 (archived_at IS NOT NULL)
-         FROM files
-         WHERE session_id = ?1 AND (?2 IS NULL OR tool = ?2)
-           AND (?3 IS NULL OR project LIKE ?3 ESCAPE '\\')
-         LIMIT 1",
-    )?;
+         FROM files WHERE session_id = ?3 AND {WANTED} LIMIT 1"
+    ))?;
     let project = filters
         .project
         .map(|p| format!("%{}%", escape_like(&crate::util::nfc(p))));
-    let mut done = std::collections::HashSet::new();
-    let (mut hits, mut oldest) = (Vec::new(), None);
-    for id in messages.iter().rev() {
-        if hits.len() >= limit {
-            break;
-        }
-        let said = of.query_row([id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        });
-        let Some((session_id, role)) = said.optional()? else {
-            continue;
-        };
+    let mut hit = |id: i64, session_id: &str, role: String| -> Result<Looked> {
         let wanted = |roles: &[Role]| roles.iter().any(|wanted| wanted.label() == role);
-        if done.contains(&session_id) || !filters.roles.is_none_or(wanted) {
-            continue;
+        if !filters.roles.is_none_or(wanted) {
+            return Ok(Looked::OtherMessage);
         }
-        let args = rusqlite::params_from_iter(has_terms_args(*id, terms));
-        let Some(text) = text_of
-            .query_row(args, |r| r.get::<_, String>(0))
-            .optional()?
-        else {
-            continue;
+        let args = rusqlite::params_from_iter(has_terms_args(id, terms));
+        let text = text_of.query_row(args, |r| r.get::<_, String>(0));
+        let Some(text) = text.optional()? else {
+            return Ok(Looked::OtherMessage);
         };
-        let row = session.query_row(params![session_id, filters.tool, project], |r| {
+        let row = session.query_row(params![filters.tool, project, session_id], |r| {
             Ok(SessionRow {
                 last_active: None,
                 session_id: r.get(0)?,
@@ -2685,15 +2691,97 @@ fn newest_hits(
                 account: None,
             })
         });
-        // One that the filters leave out is not looked at again either.
+        let snippet = snippet_around(&text, terms);
+        Ok(match row.optional()? {
+            Some(row) => Looked::Hit(Box::new(Hit { row, role, snippet })),
+            None => Looked::OtherSession,
+        })
+    };
+
+    let mut done = std::collections::HashSet::new();
+    let (mut hits, mut oldest) = (Vec::new(), None);
+    let (rest, newest) = messages.split_at(messages.len().saturating_sub(one_by_one));
+    for id in newest.iter().rev() {
+        if hits.len() >= limit {
+            return Ok((hits, oldest));
+        }
+        let Some((session_id, role)) = of(*id)? else {
+            continue;
+        };
+        if done.contains(&session_id) {
+            continue;
+        }
+        match hit(*id, &session_id, role)? {
+            Looked::OtherMessage => continue,
+            // One that the filters leave out is not looked at again either.
+            Looked::OtherSession => {}
+            Looked::Hit(found) => {
+                hits.push(*found);
+                oldest = Some(*id);
+            }
+        }
         done.insert(session_id);
-        if let Some(row) = row.optional()? {
-            let snippet = snippet_around(&text, terms);
-            hits.push(Hit { row, role, snippet });
-            oldest = Some(*id);
+    }
+    let Some(top) = rest.last().filter(|_| hits.len() < limit) else {
+        return Ok((hits, oldest));
+    };
+
+    // The newest message left of each session, which the index of the sessions has.
+    let mut older = conn.prepare_cached(
+        "SELECT id FROM messages WHERE session_id = ?1 AND id <= ?2 ORDER BY id DESC",
+    )?;
+    let mut newest_of = |session_id: &str, top: i64| -> Result<Option<i64>> {
+        let mut rows = older.query(params![session_id, top])?;
+        while let Some(row) = rows.next()? {
+            let id = row.get(0)?;
+            if rest.binary_search(&id).is_ok() {
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
+    };
+    let mut wanted = conn.prepare_cached(&format!(
+        "SELECT DISTINCT session_id FROM files WHERE {WANTED}"
+    ))?;
+    let wanted = wanted
+        .query_map(params![filters.tool, project], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut newest = std::collections::BinaryHeap::new();
+    for session_id in wanted {
+        if !done.contains(&session_id) {
+            if let Some(id) = newest_of(&session_id, *top)? {
+                newest.push((id, session_id));
+            }
+        }
+    }
+    while hits.len() < limit {
+        let Some((id, session_id)) = newest.pop() else {
+            break;
+        };
+        let role = of(id)?.map(|(_, role)| role).unwrap_or_default();
+        match hit(id, &session_id, role)? {
+            Looked::Hit(found) => {
+                hits.push(*found);
+                oldest = Some(id);
+            }
+            Looked::OtherSession => {}
+            Looked::OtherMessage => {
+                if let Some(id) = newest_of(&session_id, id - 1)? {
+                    newest.push((id, session_id));
+                }
+            }
         }
     }
     Ok((hits, oldest))
+}
+
+/// What a message is for a search.
+enum Looked {
+    Hit(Box<Hit>),
+    /// Not one with the terms or the role; another one of the session can be.
+    OtherMessage,
+    /// The filters leave its session out.
+    OtherSession,
 }
 
 /// Substring search for terms below the trigram tokenizer's three-character
@@ -3961,6 +4049,78 @@ mod native_id_tests {
         assert!(!looks_like_native_prefix("zzz"));
         assert!(!looks_like_native_prefix("a1"));
         assert!(!looks_like_native_prefix(""));
+    }
+
+    /// Looking at the newest message left of each session gives what one message after the
+    /// other does.
+    #[test]
+    fn hits_are_the_same_by_message_and_by_session() {
+        let conn = Connection::open_in_memory().unwrap();
+        create_cache_schema(&conn).unwrap();
+        let mut state = 88172645463325252_u64;
+        let mut below = move |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        for n in 0..30 {
+            conn.execute(
+                "INSERT INTO files(path, mtime, size, session_id, tool, project, msg_count, kind)
+                 VALUES (?1, 0, 0, ?1, ?2, ?3, 1, 'main')",
+                params![
+                    format!("s{n}"),
+                    ["a", "b"][n % 2],
+                    ["/x", "/y", "/z"][n % 3]
+                ],
+            )
+            .unwrap();
+        }
+        let roles = [Role::User, Role::Assistant, Role::Tool];
+        for _ in 0..600 {
+            // Some of a session that has no file.
+            let session = format!("s{}", below(33));
+            let role = roles[below(3) as usize].label();
+            let text = ["ab", "a", "b", "xaby"][below(4) as usize];
+            conn.execute(
+                "INSERT INTO messages(session_id, role, text) VALUES (?1, ?2, ?3)",
+                params![session, role, text],
+            )
+            .unwrap();
+        }
+        // Not every candidate is there, and not each has the term.
+        let all: Vec<i64> = (1..=610).filter(|id| id % 5 != 0).collect();
+        let terms = parse_search_terms("ab");
+        let mut found = 0;
+        for limit in [0, 1, 4, 100] {
+            for tool in [None, Some("a"), Some("none")] {
+                for project in [None, Some("x")] {
+                    for roles in [None, Some(&roles[..1]), Some(&roles[1..])] {
+                        let filters = SearchFilters {
+                            tool,
+                            project,
+                            roles,
+                        };
+                        let of = |one_by_one: usize| {
+                            let (hits, oldest) =
+                                newest_hits_after(&conn, &all, &terms, limit, filters, one_by_one)
+                                    .unwrap();
+                            let hits: Vec<_> = hits
+                                .into_iter()
+                                .map(|h| (h.row.session_id, h.role, h.snippet))
+                                .collect();
+                            (hits, oldest)
+                        };
+                        let expected = of(usize::MAX);
+                        for one_by_one in [0, 1, 7, 90] {
+                            assert_eq!(of(one_by_one), expected, "{limit} {tool:?} {project:?}");
+                        }
+                        found += expected.0.len();
+                    }
+                }
+            }
+        }
+        assert!(found > 200, "{found}");
     }
 
     #[test]
