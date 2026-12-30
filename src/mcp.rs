@@ -106,7 +106,7 @@ fn tools_list() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "Terms are ANDed within one message; double quotes make a phrase. With the default trigram tokenizer, phrases preserve whitespace, and a query made only of single characters searches the newest messages and says so, while one term of 2 or more characters (most Korean nouns have 2) searches every session. Word tokenizers ignore whitespace between phrase words and index short terms."},
+                    "query": {"type": "string", "description": "Terms are ANDed within one message; double quotes make a phrase. With the default trigram tokenizer, phrases preserve whitespace, and terms of 1 or 2 characters are found as well; if a search covers the newest messages only, it says so. Word tokenizers ignore whitespace between phrase words and index short terms."},
                     "tool": {"type": "string", "description": "Restrict to one tool, e.g. codex."},
                     "project": {"type": "string", "description": "Restrict to a project (substring match)."},
                     "roles": {"type": "array", "items": {"type": "string", "enum": ["user", "assistant", "tool"]}, "minItems": 1, "description": "Restrict matches to these message roles."},
@@ -500,6 +500,24 @@ fn spawn_background_freshen() {
     });
 }
 
+/// At most one at a time makes the index for single characters.
+static INDEXING_ENDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Make the index that a search for a single character needs. It reads every
+/// message, minutes on a large index, so the request does not wait for it.
+fn spawn_index_of_ends() {
+    if INDEXING_ENDS.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        if let Ok(w) = crate::index::open() {
+            let _ = crate::index::index_message_ends(&w);
+        }
+        release_freed_memory();
+        INDEXING_ENDS.store(false, Ordering::SeqCst);
+    });
+}
+
 fn tool_recent(conn: &mut Option<Connection>, args: &Value) -> Value {
     let limit = clamp_arg(args, "limit", 10, 1, 30) as usize;
     let tool = args.get("tool").and_then(Value::as_str);
@@ -642,13 +660,23 @@ fn tool_window(conn: &mut Option<Connection>, args: &Value) -> Value {
 /// Measured over a week of agent sessions, a quarter of searches came back
 /// empty, and half of those with a two-character term did. An empty `[]` does
 /// not say why; these do.
-fn search_notes(terms: usize, no_hits: bool, newest_only: Option<usize>) -> Vec<String> {
+fn search_notes(
+    terms: usize,
+    no_hits: bool,
+    newest_only: Option<usize>,
+    index_is_made: bool,
+) -> Vec<String> {
     let mut notes = Vec::new();
     if let Some(rows) = newest_only {
+        let more = if index_is_made {
+            "An index for single characters is being made: in some minutes the same search \
+             covers every session. One term of 2 or more characters does now."
+        } else {
+            "Add a term of 3 or more characters to search every session."
+        };
         notes.push(format!(
             "This index cannot look up terms this short, so only the newest {rows} \
-             messages were searched. Add a term of 3 or more characters to search every \
-             session."
+             messages were searched. {more}"
         ));
     }
     if no_hits && terms > 1 {
@@ -731,7 +759,15 @@ fn tool_search(conn: &mut Option<Connection>, args: &Value) -> Value {
             )
         }
     };
-    let notes = search_notes(found.terms, found.hits.is_empty(), found.newest_only);
+    if found.index_would_help {
+        spawn_index_of_ends();
+    }
+    let notes = search_notes(
+        found.terms,
+        found.hits.is_empty(),
+        found.newest_only,
+        found.index_would_help,
+    );
     let rows: Vec<Value> = found
         .hits
         .iter()
@@ -1115,6 +1151,8 @@ mod tests {
     fn a_short_term_search_stops_at_the_newest_messages_and_says_so() {
         let _lock = LOCK.lock().unwrap();
         let c = seed("sessionwiki-test-mcp-short-bound");
+        // As an earlier version has made it.
+        c.execute_batch("DROP INDEX idx_messages_end").unwrap();
         // Newer than s1's message, and enough of them to fill the window.
         c.execute(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
@@ -1127,6 +1165,20 @@ mod tests {
         assert_eq!(text, "[]", "s1 is older than the window");
         let note = v["result"]["content"][1]["text"].as_str().unwrap_or("");
         assert!(note.contains("only the newest"), "{v}");
+        assert!(note.contains("in some minutes"), "{v}");
+        // It is made behind the answer, and the same search finds it then.
+        let until_it_is_made = || {
+            let began = std::time::Instant::now();
+            while INDEXING_ENDS.load(Ordering::SeqCst) {
+                assert!(began.elapsed().as_secs() < 60, "it is not made");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        until_it_is_made();
+        let (v, text) = tool("search_sessions", json!({"query": "4"}));
+        assert!(text.contains("s1"), "{text}");
+        assert_eq!(v["result"]["content"].as_array().unwrap().len(), 1, "{v}");
+        c.execute_batch("DROP INDEX idx_messages_end").unwrap();
 
         // With as many hits as were asked for there is nothing to say.
         c.execute_batch(
@@ -1146,6 +1198,8 @@ mod tests {
             );
         }
 
+        until_it_is_made();
+        c.execute_batch("DROP INDEX idx_messages_end").unwrap();
         for query in ["au", "4 au", "4 preflight"] {
             let (v, text) = tool("search_sessions", json!({"query": query}));
             assert!(
@@ -1174,21 +1228,23 @@ mod tests {
     #[test]
     fn search_notes_say_what_the_search_did_not_cover() {
         assert!(
-            search_notes(1, true, None).is_empty(),
+            search_notes(1, true, None, false).is_empty(),
             "one term: [] says it all"
         );
         assert!(
-            search_notes(3, false, None).is_empty(),
+            search_notes(3, false, None, false).is_empty(),
             "hits: nothing to add"
         );
-        let and = search_notes(3, true, None);
+        let and = search_notes(3, true, None, false);
         assert_eq!(and.len(), 1);
         assert!(and[0].contains("3 terms") && and[0].contains("same message"));
-        let bounded = search_notes(1, false, Some(200_000));
+        let bounded = search_notes(1, false, Some(200_000), false);
         assert_eq!(bounded.len(), 1);
         assert!(bounded[0].contains("200000"), "{bounded:?}");
         assert!(bounded[0].contains("3 or more characters"), "{bounded:?}");
-        assert_eq!(search_notes(2, true, Some(10)).len(), 2);
+        assert_eq!(search_notes(2, true, Some(10), false).len(), 2);
+        let made = search_notes(1, false, Some(200_000), true);
+        assert!(made[0].contains("in some minutes"), "{made:?}");
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use crate::adapters::{self, Adapter};
 use crate::model::Role;
+use crate::short_terms::LookUp;
 use anyhow::{Context, Result};
 use rusqlite::{params, types::ValueRef, Connection, OptionalExtension};
 use serde::Serialize;
@@ -574,7 +575,7 @@ fn create_cache_schema_with_tokenizer(conn: &Connection, tokenizer: &str) -> Res
     if !msgs_exists {
         conn.execute_batch("INSERT INTO msgs(msgs) VALUES('rebuild');")?;
     }
-    Ok(())
+    crate::short_terms::index_ends_of_none(conn)
 }
 
 fn cache_schema_needs_work(conn: &Connection) -> Result<bool> {
@@ -2309,6 +2310,17 @@ pub struct BoundedSearch {
     /// stopped at this many of the newest messages, with older ones unread and
     /// fewer hits than were asked for.
     pub newest_only: Option<usize>,
+    /// Set with `newest_only` if the same search would cover every message
+    /// after [`index_message_ends`].
+    pub index_would_help: bool,
+}
+
+/// Make the index that a search for a single character needs, unless it is
+/// there. It is small, and what an earlier version made does not have it. This
+/// reads every message once, and keeps others from writing for a small part of
+/// that time. Returns whether it is there now.
+pub fn index_message_ends(conn: &Connection) -> Result<bool> {
+    crate::short_terms::index_ends(conn)
 }
 
 /// [`search_with_roles`] for a caller that cannot wait on a full scan: a query
@@ -2362,6 +2374,7 @@ fn search_filtered(
         hits,
         terms: terms.len(),
         newest_only,
+        index_would_help: false,
     };
     if terms.is_empty() || filters.roles.is_some_and(|roles| roles.is_empty()) {
         return Ok(found(Vec::new(), None));
@@ -2376,8 +2389,24 @@ fn search_filtered(
             return Ok(found(hits, None));
         }
         // With options the index can spell the terms in another way.
+        let mut index_would_help = false;
         if tokenizer == DEFAULT_FTS_TOKENIZER {
-            if let Some(hits) = search_short_terms(conn, &terms, limit, filters)? {
+            let texts = || terms.iter().map(|term| term.text.as_str());
+            let mut look_up = crate::short_terms::look_up(conn, texts(), COMMON_TERM)?;
+            if matches!(look_up, LookUp::NeedsEnds) {
+                // To read every message for the index takes as long as to search them.
+                if short_scan_rows.is_none() && index_message_ends(conn)? {
+                    look_up = crate::short_terms::look_up(conn, texts(), COMMON_TERM)?;
+                } else {
+                    index_would_help = short_scan_rows.is_some();
+                }
+            }
+            if let LookUp::Found {
+                messages,
+                with_tiny,
+            } = look_up
+            {
+                let hits = search_messages(conn, messages, with_tiny, &terms, limit, filters)?;
                 return Ok(found(hits, None));
             }
         }
@@ -2394,7 +2423,10 @@ fn search_filtered(
                 .then_some(rows),
             _ => None,
         };
-        return Ok(found(hits, newest_only));
+        return Ok(BoundedSearch {
+            index_would_help: index_would_help && newest_only.is_some(),
+            ..found(hits, newest_only)
+        });
     }
     let fts_terms: Vec<SearchTerm> = if trigram {
         terms
@@ -2531,24 +2563,21 @@ fn search_fts_terms(
     Ok(out)
 }
 
-/// Search for short terms by the entries that the trigram index has for them, or `None` if
-/// it has none to go by. It finds what [`search_like`] finds without reading every message:
-/// the text decides, and the index says where to look.
-fn search_short_terms(
+/// The newest hits in `messages`, which the index gave for short terms. It finds what
+/// [`search_like`] finds without reading every message: the text decides, and the index says
+/// where to look.
+fn search_messages(
     conn: &Connection,
+    mut messages: Vec<i64>,
+    with_tiny: bool,
     terms: &[SearchTerm],
     limit: usize,
     filters: SearchFilters<'_>,
-) -> Result<Option<Vec<Hit>>> {
-    let texts = terms.iter().map(|term| term.text.as_str());
-    let Some(mut messages) = crate::short_terms::messages_with(conn, texts, COMMON_TERM)? else {
-        return Ok(None);
-    };
+) -> Result<Vec<Hit>> {
     let (mut hits, oldest) = newest_hits(conn, &messages, terms, limit, filters)?;
-    // A message of one or two characters has no entry. It matters only if it is newer than
-    // the last hit, or if there are fewer than were asked for.
-    let texts = terms.iter().map(|term| term.text.as_str());
-    let after = if !crate::short_terms::may_be_all_of_a_message(texts) {
+    // A message of one or two characters matters only if it is newer than the last hit, or if
+    // there are fewer than were asked for.
+    let after = if with_tiny {
         i64::MAX
     } else {
         oldest.filter(|_| hits.len() >= limit).unwrap_or(0)
@@ -2571,7 +2600,7 @@ fn search_short_terms(
         hits = newest_hits(conn, &messages, terms, limit, filters)?.0;
     }
     crate::account_link::annotate(hits.iter_mut().map(|hit| &mut hit.row));
-    Ok(Some(hits))
+    Ok(hits)
 }
 
 /// How many of the newest messages are read before the index is asked for short terms.
@@ -2673,7 +2702,7 @@ fn newest_hits(
 /// Perf: SQLite scans messages to find matching rows, then the newest 50,000
 /// matches reach session grouping. A session with no match among those newest
 /// candidates can be missed. With trigram, the unified search dispatcher uses
-/// this only when every term is short and [`search_short_terms`] has nothing to
+/// this only when every term is short and `short_terms` has nothing to
 /// go by; any longer term stays on FTS. Other tokenizer specs use FTS for short
 /// terms too. LIKE has no rank, so results are ordered by recency.
 pub fn search_like(

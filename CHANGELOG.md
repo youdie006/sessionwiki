@@ -6,6 +6,22 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+### Fixed
+
+- A search for a single character (`돈`, `Q`) no longer reads every message, and
+  the `search_sessions` MCP tool finds it in every session, not in the newest
+  200,000 messages only. On an index of 21 GB, `sessionwiki search` took 0.9 s
+  with a cold cache instead of 82 s for one that is nowhere, and 0.04 s with a
+  warm one. Terms of two characters gain as well: `계정 정지` took 1 s with a
+  cold cache instead of 7 s.
+
+  This needs one more index, of how messages end. A new sessionwiki index has
+  it from the start. In an existing one the first search that would have read
+  every message makes it on the way, which took 116 s on the index of 21 GB;
+  nothing else changes, and earlier versions can go on using the same file. The
+  MCP tool makes it behind its answer, and says that it searched the newest
+  messages only until then.
+
 ## [0.35.3] - 2026-12-30
 
 ### Fixed
