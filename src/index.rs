@@ -2266,11 +2266,6 @@ fn parse_search_terms(query: &str) -> Vec<SearchTerm> {
 }
 
 /// Return an MCP query rejection, if any: only a query with no terms at all.
-///
-/// A query made only of terms shorter than three characters used to be
-/// refused under trigram, because it scans messages instead of the index. Most
-/// Korean nouns have two syllables, so agents sent such queries often and got
-/// an error; [`search_bounded`] now answers them from the newest messages.
 pub fn mcp_search_guard(_conn: &Connection, query: &str) -> Result<Option<&'static str>> {
     if parse_search_terms(query).is_empty() {
         return Ok(Some("query must contain at least one search term"));
@@ -2299,7 +2294,8 @@ pub fn search(
 }
 
 /// How many of the newest messages [`search_bounded`] reads for a query made
-/// only of terms too short for the trigram index. On a 5.1M-message index
+/// only of terms that the trigram index cannot look up, as single characters.
+/// On a 5.1M-message index
 /// these are about 60 MB of text, searched in 0.1-0.2 s with the pages cached,
 /// against 2-3 s and, from a cold cache, 79 s for every message.
 pub const SHORT_TERM_SCAN_ROWS: usize = 200_000;
@@ -2309,14 +2305,15 @@ pub struct BoundedSearch {
     pub hits: Vec<Hit>,
     /// How many terms the query had. They are ANDed within one message.
     pub terms: usize,
-    /// Set when every term was too short for the trigram index and the search
-    /// stopped at this many of the newest messages, with older ones unread.
+    /// Set when the trigram index could not look up any term and the search
+    /// stopped at this many of the newest messages, with older ones unread and
+    /// fewer hits than were asked for.
     pub newest_only: Option<usize>,
 }
 
 /// [`search_with_roles`] for a caller that cannot wait on a full scan: a query
-/// made only of terms shorter than three characters, which the trigram index
-/// cannot look up, reads only the newest `short_scan_rows` messages.
+/// made only of terms that the trigram index cannot look up reads only the
+/// newest `short_scan_rows` messages.
 pub fn search_bounded(
     conn: &Connection,
     query: &str,
@@ -2369,19 +2366,33 @@ fn search_filtered(
     if terms.is_empty() || filters.roles.is_some_and(|roles| roles.is_empty()) {
         return Ok(found(Vec::new(), None));
     }
-    let trigram = is_trigram_tokenizer(&tokenizer_spec(conn)?);
+    let tokenizer = tokenizer_spec(conn)?;
+    let trigram = is_trigram_tokenizer(&tokenizer);
     if trigram && terms.iter().all(|term| term.text.chars().count() < 3) {
+        // Most of what is searched for is in some of the newest sessions.
+        let newest = short_scan_rows.map_or(NEWEST_ROWS, |rows| rows.min(NEWEST_ROWS));
+        let hits = search_like_terms(conn, &terms, limit, filters, Some(newest))?;
+        if hits.len() >= limit {
+            return Ok(found(hits, None));
+        }
+        // With options the index can spell the terms in another way.
+        if tokenizer == DEFAULT_FTS_TOKENIZER {
+            if let Some(hits) = search_short_terms(conn, &terms, limit, filters)? {
+                return Ok(found(hits, None));
+            }
+        }
         let hits = search_like_terms(conn, &terms, limit, filters, short_scan_rows)?;
-        // Say it was bounded only when older messages were in fact left unread.
+        // Say it was bounded only when older messages were in fact left unread, and could
+        // have added something.
         let newest_only = match short_scan_rows {
-            Some(rows) => conn
+            Some(rows) if hits.len() < limit => conn
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM messages ORDER BY id DESC LIMIT 1 OFFSET ?1)",
                     [rows as i64],
                     |r| r.get::<_, bool>(0),
                 )?
                 .then_some(rows),
-            None => None,
+            _ => None,
         };
         return Ok(found(hits, newest_only));
     }
@@ -2520,15 +2531,151 @@ fn search_fts_terms(
     Ok(out)
 }
 
+/// Search for short terms by the entries that the trigram index has for them, or `None` if
+/// it has none to go by. It finds what [`search_like`] finds without reading every message:
+/// the text decides, and the index says where to look.
+fn search_short_terms(
+    conn: &Connection,
+    terms: &[SearchTerm],
+    limit: usize,
+    filters: SearchFilters<'_>,
+) -> Result<Option<Vec<Hit>>> {
+    let texts = terms.iter().map(|term| term.text.as_str());
+    let Some(mut messages) = crate::short_terms::messages_with(conn, texts, COMMON_TERM)? else {
+        return Ok(None);
+    };
+    let (mut hits, oldest) = newest_hits(conn, &messages, terms, limit, filters)?;
+    // A message of one or two characters has no entry. It matters only if it is newer than
+    // the last hit, or if there are fewer than were asked for.
+    let texts = terms.iter().map(|term| term.text.as_str());
+    let after = if !crate::short_terms::may_be_all_of_a_message(texts) {
+        i64::MAX
+    } else {
+        oldest.filter(|_| hits.len() >= limit).unwrap_or(0)
+    };
+    let mut tiny = conn
+        .prepare_cached("SELECT id FROM msgs_docsize WHERE id > ?1 AND sz = x'00' ORDER BY id")?;
+    let tiny = tiny
+        .query_map([after], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<i64>>>()?;
+    let mut has_terms = conn.prepare_cached(&has_terms_sql(terms))?;
+    let before = messages.len();
+    for id in tiny {
+        let args = has_terms_args(id, terms);
+        if has_terms.exists(rusqlite::params_from_iter(args))? {
+            messages.push(id);
+        }
+    }
+    if messages.len() > before {
+        messages.sort_unstable();
+        hits = newest_hits(conn, &messages, terms, limit, filters)?.0;
+    }
+    crate::account_link::annotate(hits.iter_mut().map(|hit| &mut hit.row));
+    Ok(Some(hits))
+}
+
+/// How many of the newest messages are read before the index is asked for short terms.
+const NEWEST_ROWS: usize = 20_000;
+
+/// A term in more messages than this is not looked up. Reading the messages from the newest
+/// one on finds enough of it as soon.
+const COMMON_TERM: usize = 500_000;
+
+fn has_terms_sql(terms: &[SearchTerm]) -> String {
+    let each = " AND text LIKE ? ESCAPE '\\'".repeat(terms.len());
+    format!("SELECT text FROM messages WHERE id = ?{each}")
+}
+
+fn has_terms_args(id: i64, terms: &[SearchTerm]) -> Vec<rusqlite::types::Value> {
+    let patterns = terms
+        .iter()
+        .map(|term| format!("%{}%", escape_like(&term.text)).into());
+    std::iter::once(id.into()).chain(patterns).collect()
+}
+
+/// The newest of `messages`, which are sorted by id, that has all terms in each session, up
+/// to `limit` sessions, and the id of the last one.
+fn newest_hits(
+    conn: &Connection,
+    messages: &[i64],
+    terms: &[SearchTerm],
+    limit: usize,
+    filters: SearchFilters<'_>,
+) -> Result<(Vec<Hit>, Option<i64>)> {
+    let mut of = conn.prepare_cached("SELECT session_id, role FROM messages WHERE id = ?1")?;
+    let mut text_of = conn.prepare_cached(&has_terms_sql(terms))?;
+    let mut session = conn.prepare_cached(
+        "SELECT session_id, tool, path, project, title, started, msg_count, kind,
+                (archived_at IS NOT NULL)
+         FROM files
+         WHERE session_id = ?1 AND (?2 IS NULL OR tool = ?2)
+           AND (?3 IS NULL OR project LIKE ?3 ESCAPE '\\')
+         LIMIT 1",
+    )?;
+    let project = filters
+        .project
+        .map(|p| format!("%{}%", escape_like(&crate::util::nfc(p))));
+    let mut done = std::collections::HashSet::new();
+    let (mut hits, mut oldest) = (Vec::new(), None);
+    for id in messages.iter().rev() {
+        if hits.len() >= limit {
+            break;
+        }
+        let said = of.query_row([id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        });
+        let Some((session_id, role)) = said.optional()? else {
+            continue;
+        };
+        let wanted = |roles: &[Role]| roles.iter().any(|wanted| wanted.label() == role);
+        if done.contains(&session_id) || !filters.roles.is_none_or(wanted) {
+            continue;
+        }
+        let args = rusqlite::params_from_iter(has_terms_args(*id, terms));
+        let Some(text) = text_of
+            .query_row(args, |r| r.get::<_, String>(0))
+            .optional()?
+        else {
+            continue;
+        };
+        let row = session.query_row(params![session_id, filters.tool, project], |r| {
+            Ok(SessionRow {
+                last_active: None,
+                session_id: r.get(0)?,
+                tool: r.get(1)?,
+                path: r.get(2)?,
+                project: r.get(3)?,
+                title: r.get(4)?,
+                started: r.get(5)?,
+                msg_count: r.get(6)?,
+                kind: r.get(7)?,
+                preview: None,
+                summary: None,
+                tags: None,
+                archived: r.get(8)?,
+                account: None,
+            })
+        });
+        // One that the filters leave out is not looked at again either.
+        done.insert(session_id);
+        if let Some(row) = row.optional()? {
+            let snippet = snippet_around(&text, terms);
+            hits.push(Hit { row, role, snippet });
+            oldest = Some(*id);
+        }
+    }
+    Ok((hits, oldest))
+}
+
 /// Substring search for terms below the trigram tokenizer's three-character
 /// floor. All terms must match the same messages.text row.
 ///
 /// Perf: SQLite scans messages to find matching rows, then the newest 50,000
 /// matches reach session grouping. A session with no match among those newest
 /// candidates can be missed. With trigram, the unified search dispatcher uses
-/// this only when every term is short; any longer term stays on FTS. Other
-/// tokenizer specs use FTS for short terms too. LIKE has no rank, so results
-/// are ordered by recency.
+/// this only when every term is short and [`search_short_terms`] has nothing to
+/// go by; any longer term stays on FTS. Other tokenizer specs use FTS for short
+/// terms too. LIKE has no rank, so results are ordered by recency.
 pub fn search_like(
     conn: &Connection,
     query: &str,
