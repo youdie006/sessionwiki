@@ -6,6 +6,8 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+## [0.35.6] - 2026-12-31
+
 ### Changed
 
 - Before the first session is read, two lines on stderr say what is about to
