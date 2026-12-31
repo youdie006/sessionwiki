@@ -12,7 +12,7 @@ use crate::model::{Message, Role, Session};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use std::path::{Path, PathBuf};
-use std::sync::{mpsc, Mutex, PoisonError};
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use walkdir::WalkDir;
@@ -264,6 +264,39 @@ struct Walked {
     waits_for: Option<PathBuf>,
 }
 
+/// How far a walk has come.
+#[derive(Default)]
+struct Progress {
+    files: Vec<PathBuf>,
+    partial: bool,
+    folders: usize,
+    /// The last folder, and when it was found.
+    current: Option<(PathBuf, Instant)>,
+    /// Nobody waits for it any more, or it has found too much.
+    ended: bool,
+}
+
+impl Progress {
+    /// Whether to go on.
+    fn add(&mut self, what: Found) -> bool {
+        if self.ended {
+            return false;
+        }
+        match what {
+            Found::Folder(folder) => {
+                self.current = Some((folder, Instant::now()));
+                self.folders += 1;
+            }
+            Found::History(file) => self.files.push(file),
+            Found::Unread => self.partial = true,
+        }
+        if self.folders > MAX_DIRS || self.files.len() > MAX_FILES {
+            (self.ended, self.partial) = (true, true);
+        }
+        !self.ended
+    }
+}
+
 /// Do `walk` in a thread of its own, for no longer than `budget`. To open a folder can take for
 /// ever: macOS keeps the call waiting until somebody answers whether that is allowed, and a
 /// network drive until it is back. Nobody else could sync meanwhile.
@@ -275,48 +308,46 @@ fn walk_within(
     waiting: &Mutex<Option<JoinHandle<()>>>,
     walk: impl FnOnce(&dyn Fn(Found) -> bool) + Send + 'static,
 ) -> Walked {
-    let mut walked = Walked::default();
+    let nothing = Walked {
+        partial: true,
+        ..Default::default()
+    };
     let mut waiting = waiting.lock().unwrap_or_else(PoisonError::into_inner);
-    let (send, found) = mpsc::channel();
-    let walker = match &*waiting {
-        Some(walker) if !walker.is_finished() => None,
-        _ => std::thread::Builder::new()
-            .spawn(move || walk(&|what| send.send(what).is_ok()))
-            .ok(),
-    };
-    let Some(walker) = walker else {
-        walked.partial = true;
-        return walked;
-    };
-    let began = Instant::now();
-    let (mut folders, mut current, mut heard) = (0, None, began);
-    loop {
-        let left = budget.saturating_sub(began.elapsed());
-        let what = match found.recv_timeout(left) {
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                walked.partial |= walker.join().is_err();
-                return walked;
-            }
-            Ok(what) if !left.is_zero() => what,
-            _ => break,
-        };
-        heard = Instant::now();
-        match what {
-            Found::Folder(folder) => {
-                current = Some(folder);
-                folders += 1;
-            }
-            Found::History(file) => walked.files.push(file),
-            Found::Unread => walked.partial = true,
-        }
-        if folders > MAX_DIRS || walked.files.len() > MAX_FILES {
-            break;
-        }
+    if waiting.as_ref().is_some_and(|walker| !walker.is_finished()) {
+        return nothing;
     }
-    walked.partial = true;
-    // A large home takes that long as well, but there is always something new from it.
-    walked.waits_for = current.filter(|_| heard.elapsed() >= budget / 2);
-    *waiting = Some(walker);
+    let progress = Arc::new(Mutex::new(Progress::default()));
+    // Nothing is sent. It is closed when the thread ends, in whatever way.
+    let (open, closed) = mpsc::channel::<()>();
+    let of_walk = Arc::clone(&progress);
+    let walker = std::thread::Builder::new().spawn(move || {
+        let _open = open;
+        walk(&|what| {
+            let mut progress = of_walk.lock().unwrap_or_else(PoisonError::into_inner);
+            progress.add(what)
+        });
+    });
+    let Ok(walker) = walker else {
+        return nothing;
+    };
+    let in_time = closed.recv_timeout(budget) != Err(mpsc::RecvTimeoutError::Timeout);
+    let mut progress = progress.lock().unwrap_or_else(PoisonError::into_inner);
+    progress.ended = true;
+    let mut walked = Walked {
+        files: std::mem::take(&mut progress.files),
+        partial: progress.partial || !in_time,
+        waits_for: None,
+    };
+    if in_time {
+        walked.partial |= walker.join().is_err();
+    } else {
+        // A large home takes that long as well, but there is always another folder in it.
+        let last = progress.current.take();
+        walked.waits_for = last
+            .filter(|(_, at)| at.elapsed() >= budget / 2)
+            .map(|(folder, _)| folder);
+        *waiting = Some(walker);
+    }
     walked
 }
 
