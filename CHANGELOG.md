@@ -6,6 +6,8 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+## [0.35.5] - 2026-12-31
+
 ### Fixed
 
 - A search for a common word or character with `--tool` or `--project` finds
@@ -27,7 +29,10 @@ semantic versioning once it reaches 1.0.
   by `show`, `brief` and the web page, and with `is_error: false` in the JSON.
   They are errors now, with the reason beside it. Codex sessions that are
   indexed already are read once more on the next sync, which takes about ten
-  minutes for 61 GB of them (#202, reported by yuehsuan).
+  minutes for 61 GB of them (#202, reported by yuehsuan). Run `sessionwiki
+  sync` once after the update: until it is done, another command that syncs
+  first, as `sessionwiki search` does, can end with `database is locked`. With
+  `--no-sync` it does not, nor does the MCP server.
 - Codex: after a thread was reverted, the part since then was listed twice, once
   from its rollout and once from the history database (#203, reported by
   yuehsuan). Codex names that rollout `<thread>_<rollout>` and keeps its items
