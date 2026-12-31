@@ -164,7 +164,7 @@ const SKIP_DIRS: &[&str] = &[
 /// Folders directly under home that macOS guards.
 #[derive(Clone, Copy, Default)]
 struct Guarded {
-    /// Not looked at.
+    /// Not looked at. walkdir 3 does not open what `filter_entry` leaves out; 2 did.
     left_out: &'static [&'static str],
     /// Opened after everything else.
     last: &'static [&'static str],

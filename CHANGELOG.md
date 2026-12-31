@@ -18,6 +18,8 @@ semantic versioning once it reaches 1.0.
   two folders only.
 - That walk opens Desktop, Documents and Downloads after all other folders on
   macOS, so a question about them does not keep it from the histories elsewhere.
+  In a home so large that the walk does not get through it in two seconds, those
+  three are what it does not reach; `SESSIONWIKI_AIDER_ROOTS` can name them.
 - Whoever waits for another sessionwiki, or uses the index as it is meanwhile,
   hears which process it is and since when it has been at it. One that stands
   still can be found and ended. (Not on Windows, where a locked file cannot be

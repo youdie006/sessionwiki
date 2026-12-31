@@ -207,50 +207,60 @@ fn one_syncs_at_a_time() {
 #[test]
 fn whoever_waits_for_a_sync_hears_whose_it_is() {
     let home = Home::new();
-    let sync = |bin: &mut Command| {
-        bin.arg("sync")
+    let sync = || {
+        Command::new(env!("CARGO_BIN_EXE_sessionwiki"))
+            .arg("sync")
             .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("CODEX_HOME")
+            .env_remove("SESSIONWIKI_AIDER_ROOTS")
             .env("HOME", home.0.path())
             .env("SESSIONWIKI_DATA", home.data())
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap()
     };
-    let bin = || Command::new(env!("CARGO_BIN_EXE_sessionwiki"));
-    // It leaves its number in the lock, which counts as long as the lock is held.
-    let mut first = sync(&mut bin());
-    assert!(first.wait().unwrap().success());
+    let search = || {
+        let run = home.run("search --json -- zebras", &[]);
+        assert!(String::from_utf8_lossy(&run.stdout).contains("zebras"));
+        String::from_utf8_lossy(&run.stderr).into_owned()
+    };
     let lock = home.data().join("sync.lock");
-    let left = std::fs::read_to_string(&lock).unwrap();
-    assert_eq!(left, first.id().to_string());
+    let in_lock = || std::fs::read_to_string(&lock).unwrap();
+    assert!(sync().wait().unwrap().success());
+    assert_eq!(in_lock(), "", "nobody has it");
 
+    // A pipe that nobody writes to: whoever opens it to read waits.
+    let pipe = home.0.path().join("code/.aider.chat.history.md");
+    std::fs::create_dir(pipe.parent().unwrap()).unwrap();
+    assert!(Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap()
+        .success());
+    let mut still = sync();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while in_lock().is_empty() && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let since = std::fs::metadata(&lock).unwrap().modified().unwrap();
+    let since = chrono::DateTime::<chrono::Local>::from(since).format("%Y-%m-%d %H:%M");
+    let whose = format!("sessionwiki (process {}, since {since}) is", still.id());
+    let said = search();
+    let mut waits = sync();
+    let mut first_line = String::new();
+    let mut waits_said = std::io::BufReader::new(waits.stderr.take().unwrap());
+    std::io::BufRead::read_line(&mut waits_said, &mut first_line).unwrap();
+    std::fs::remove_file(&pipe).unwrap();
+    still.kill().unwrap();
+    still.wait().unwrap();
+    assert!(waits.wait().unwrap().success());
+    assert!(said.contains(&format!("{whose} updating the index; this is")));
+    assert!(first_line.contains(&format!("{whose} updating the index; waiting")));
+    assert_eq!(in_lock(), "", "the one that was ended is not named again");
+
+    // One of an earlier version does not say who it is.
     let other = std::fs::File::options().write(true).open(&lock).unwrap();
     other.lock().unwrap();
-    // Longer than that of the sync at the end, which has to replace all of it.
-    std::fs::write(&lock, "4000000000").unwrap();
-    let since = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
-    other.set_modified(since).unwrap();
-    let since = chrono::DateTime::<chrono::Local>::from(since).format("%Y-%m-%d %H:%M");
-    let whose = format!("Another sessionwiki (process 4000000000, since {since}) is updating");
-    let run = home.run("search --json -- zebras", &[]);
-    let said = String::from_utf8_lossy(&run.stderr).into_owned();
-    assert!(said.contains(&whose), "{said}");
-
-    // One of an earlier version does not say.
-    std::fs::write(&lock, "").unwrap();
-    let run = home.run("search --json -- zebras", &[]);
-    let said = String::from_utf8_lossy(&run.stderr).into_owned();
+    let said = search();
     assert!(said.contains("Another sessionwiki is updating"), "{said}");
-
-    std::fs::write(&lock, "4000000000").unwrap();
-    other.set_modified(std::time::SystemTime::now()).unwrap();
-    let waits = sync(&mut bin());
-    std::thread::sleep(std::time::Duration::from_millis(1500));
-    let me = waits.id().to_string();
-    other.unlock().unwrap();
-    let said = waits.wait_with_output().unwrap();
-    let said = String::from_utf8_lossy(&said.stderr).into_owned();
-    assert!(said.contains("(process 4000000000, since "), "{said}");
-    assert_eq!(std::fs::read_to_string(&lock).unwrap(), me);
 }

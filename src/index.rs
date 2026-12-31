@@ -781,13 +781,30 @@ fn needs_setup(conn: &Connection) -> bool {
     !ready().unwrap_or(false)
 }
 
+/// A lock that this process holds until it is dropped. The number of the process is in the
+/// file as long, for [`whose_turn`]. One that was killed leaves its number, until the next.
+struct Turn(std::fs::File);
+
+impl Turn {
+    fn new(mut file: std::fs::File) -> Self {
+        // It is only for a message.
+        let _ = file.set_len(0);
+        let _ = write!(file, "{}", std::process::id());
+        Self(file)
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        // The next one can be of a version that does not write its own.
+        let _ = self.0.set_len(0);
+    }
+}
+
 /// The lock of this name beside the index, or `None` when another process still
 /// holds it after `patience`. `wait` is called once if there is something to wait
-/// for. It is given back when the file in it is dropped. On a file system without
-/// locks everybody goes at once, as all did before.
-///
-/// The number of the process that has it is in it, for [`whose_turn`].
-fn my_turn(name: &str, patience: Duration, wait: impl FnOnce()) -> Option<Option<std::fs::File>> {
+/// for. On a file system without locks everybody goes at once, as all did before.
+fn my_turn(name: &str, patience: Duration, wait: impl FnOnce()) -> Option<Option<Turn>> {
     let lock = || -> Result<std::fs::File> {
         let path = db_path()?.with_file_name(name);
         create_private(&path)?;
@@ -800,14 +817,7 @@ fn my_turn(name: &str, patience: Duration, wait: impl FnOnce()) -> Option<Option
     let mut wait = Some(wait);
     loop {
         match file.try_lock() {
-            Ok(()) => {
-                let me = std::process::id().to_string();
-                // It is only for a message.
-                let _ = file
-                    .set_len(0)
-                    .and_then(|()| (&file).write_all(me.as_bytes()));
-                return Some(Some(file));
-            }
+            Ok(()) => return Some(Some(Turn::new(file))),
             Err(std::fs::TryLockError::Error(_)) => return Some(None),
             Err(std::fs::TryLockError::WouldBlock) => {}
         }
