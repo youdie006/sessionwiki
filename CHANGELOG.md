@@ -8,6 +8,12 @@ semantic versioning once it reaches 1.0.
 
 ### Fixed
 
+- `search --account` and `list --account` find the sessions of that account
+  behind any number of others. `search` looked for the account among the ten
+  hits (or `-n`) that it had without it, and `list` among the newest sessions, 50
+  for each one asked for. So both showed too few, or none at all: `list` had
+  nothing for an account with 506 sessions. The account is now asked with the
+  tool and the project, before anything is cut.
 - npm: a new version of `@youdie006/sessionwiki` is published only when the files
   of all four platform packages can be had. For five minutes after 0.35.6 came
   out the one for Macs with Apple Silicon could not, npm left it out without an

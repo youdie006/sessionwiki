@@ -809,6 +809,17 @@ fn short_terms_find_what_a_walk_over_every_message_finds() {
         '\n',
     ];
     let _guard = LOCK.lock().unwrap();
+    let timeline = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        timeline.path(),
+        concat!(
+            "{\"ts\":1000,\"tool\":\"codex\",\"account\":\"work\",\"action\":\"use\"}\n",
+            "{\"ts\":1000,\"tool\":\"other\",\"account\":\"work\",\"action\":\"use\"}\n",
+            "{\"ts\":2000,\"tool\":\"codex\",\"account\":\"home\",\"action\":\"use\"}\n",
+        ),
+    )
+    .unwrap();
+    std::env::set_var("SESSIONWIKI_SWAPDEX_TIMELINE", timeline.path());
     let mut state = 0x9E37_79B9_7F4A_7C15_u64;
     let mut below = move |n: usize| {
         state ^= state << 13;
@@ -844,6 +855,11 @@ fn short_terms_find_what_a_walk_over_every_message_finds() {
             [],
         )
         .unwrap();
+        conn.execute(
+            "UPDATE files SET started = '1970-01-01T00:20:00+00:00' WHERE session_id < 's15'",
+            [],
+        )
+        .unwrap();
         for _ in 0..120 {
             let terms: Vec<String> = (0..1 + below(3))
                 .map(|_| {
@@ -855,10 +871,13 @@ fn short_terms_find_what_a_walk_over_every_message_finds() {
                 .collect();
             let limit = 1 + below(12);
             let role = (below(3) == 0).then(|| [roles[below(3)]]);
-            let (tool, project) = match below(4) {
-                0 => (Some("other"), None),
-                1 => (None, Some("sear")),
-                _ => (None, None),
+            let (tool, project, account) = match below(7) {
+                0 => (Some("other"), None, None),
+                1 => (None, Some("sear"), None),
+                2 => (None, None, Some("work")),
+                3 => (None, None, Some("home")),
+                4 => (None, Some("sear"), Some("work")),
+                _ => (None, None, None),
             };
             let has = |text: &str, term: &str| {
                 // A query is composed first, which makes a K of the Kelvin sign.
@@ -868,11 +887,13 @@ fn short_terms_find_what_a_walk_over_every_message_finds() {
             let mut expected: Vec<(&str, &str, String)> = Vec::new();
             for (id, said_by, text) in messages.iter().rev() {
                 let other = id.as_str() < "s10";
+                let badge = if id.as_str() < "s15" { "work" } else { "home" };
                 if expected.len() < limit
                     && !expected.iter().any(|(seen, ..)| seen == id)
                     && role.is_none_or(|role| role[0] == *said_by)
                     && (tool.is_none() || other)
                     && (project.is_none() || !other)
+                    && account.is_none_or(|account| account == badge)
                     && terms.iter().all(|term| has(text, term))
                 {
                     expected.push((id, said_by.label(), text.replace('\n', " ")));
@@ -883,20 +904,26 @@ fn short_terms_find_what_a_walk_over_every_message_finds() {
                 without_ends(&conn);
             }
             let roles = role.as_ref().map(|role| role.as_slice());
-            let hits =
-                index::search_with_roles(&conn, &query, limit, tool, project, roles).unwrap();
+            let filters = index::SearchFilters {
+                tool,
+                project,
+                account,
+                roles,
+            };
+            let search = |most| index::search_filtered(&conn, &query, limit, filters, most);
+            let hits = search(None).unwrap().hits;
             assert_eq!(
                 plain(&hits),
                 expected,
-                "{query:?} limit {limit} {tool:?} {project:?}"
+                "{query:?} limit {limit} {filters:?}"
             );
+            assert!(account.is_none() || hits.iter().all(|h| h.row.account.as_deref() == account));
             compared += usize::from(!expected.is_empty());
 
             if round == 1 {
                 without_ends(&conn);
             }
-            let found =
-                index::search_bounded(&conn, &query, limit, tool, project, roles, 20).unwrap();
+            let found = search(Some(20)).unwrap();
             if found.newest_only.is_none() {
                 assert_eq!(
                     plain(&found.hits),
@@ -909,6 +936,7 @@ fn short_terms_find_what_a_walk_over_every_message_finds() {
         }
     }
     assert!(compared > 150, "{compared} queries had anything to find");
+    std::env::remove_var("SESSIONWIKI_SWAPDEX_TIMELINE");
 }
 
 #[test]

@@ -8,6 +8,7 @@
 //! that predates every event stays unattributed (None) - a missing badge, never
 //! a guess.
 
+use rusqlite::functions::FunctionFlags;
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -136,6 +137,28 @@ pub fn annotate<'a, I: IntoIterator<Item = &'a mut crate::index::SessionRow>>(ro
     for r in rows {
         r.account = account_for(&events, &r.tool, r.started.as_deref());
     }
+}
+
+/// Add `session_account(tool, started)` to the queries on `conn`. It gives what [`annotate`]
+/// fills in, so a condition on it lets through the sessions with that badge.
+///
+/// # Errors
+///
+/// If a query on `conn` that uses it is still running.
+pub fn add_to_queries(
+    conn: &rusqlite::Connection,
+    events: Vec<SwitchEvent>,
+) -> rusqlite::Result<()> {
+    conn.create_scalar_function(
+        "session_account",
+        2,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        move |args| {
+            let tool: String = args.get(0)?;
+            let started: Option<String> = args.get(1)?;
+            Ok(account_for(&events, &tool, started.as_deref()))
+        },
+    )
 }
 
 #[cfg(test)]

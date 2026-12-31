@@ -2401,30 +2401,40 @@ pub fn recent(
     tag: Option<&str>,
     include_subagents: bool,
 ) -> Result<Vec<SessionRow>> {
+    let filters = SearchFilters {
+        tool,
+        project,
+        ..Default::default()
+    };
+    recent_filtered(conn, limit, filters, tag, include_subagents)
+}
+
+/// [`recent`] with the filters by session of a search. It has no use for the roles.
+pub fn recent_filtered(
+    conn: &Connection,
+    limit: usize,
+    filters: SearchFilters<'_>,
+    tag: Option<&str>,
+    include_subagents: bool,
+) -> Result<Vec<SessionRow>> {
+    filters.prepare(conn)?;
     let mut sql = format!(
         "SELECT session_id, tool, path, project, title, started, msg_count, kind, {PREVIEW_SQL}, {SUMMARY_SQL}, {TAGS_SQL}, (archived_at IS NOT NULL), COALESCE(ended, started)
          FROM files f WHERE 1=1",
     );
-    let mut args: Vec<String> = Vec::new();
+    let mut args: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
     // A tag filter is an explicit ask for *those* sessions; don't hide subagent
     // hits behind the main-only default (the tag cloud counts every kind, so a
     // sub-only tag would otherwise show in the cloud but return nothing here).
     if !include_subagents && tag.is_none() {
         sql.push_str(" AND kind = 'main'");
     }
-    if let Some(t) = tool {
-        sql.push_str(" AND tool = ?");
-        args.push(t.to_string());
-    }
-    if let Some(p) = project {
-        sql.push_str(" AND project LIKE ? ESCAPE '\\'");
-        args.push(format!("%{}%", escape_like(&crate::util::nfc(p))));
-    }
+    filters.add_by_session(&mut sql, &mut args);
     if let Some(t) = tag {
         sql.push_str(
             " AND EXISTS (SELECT 1 FROM tags g WHERE g.session_id = f.session_id AND g.tag = ?)",
         );
-        args.push(norm_tag(t)); // stored tags are normalized; match their form
+        args.push(Box::new(norm_tag(t))); // stored tags are normalized; match their form
     }
     // Recent means recently ACTIVE: a session resumed for weeks began long
     // ago, and ordering by its start buried it below everything begun since.
@@ -2434,7 +2444,8 @@ pub fn recent(
     ));
 
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(rusqlite::params_from_iter(args), |r| {
+    let args = rusqlite::params_from_iter(args.iter().map(|arg| arg.as_ref()));
+    let rows = stmt.query_map(args, |r| {
         Ok(SessionRow {
             last_active: r.get(12)?,
             session_id: r.get(0)?,
@@ -2595,7 +2606,7 @@ pub struct BoundedSearch {
     pub terms: usize,
     /// Set when the index did not help with any term and the search stopped
     /// after this many messages, with older ones unread and fewer hits than were
-    /// asked for. Only messages that the filter by tool and project lets through
+    /// asked for. Only messages that the filters by session let through
     /// count, and those of a session no longer once it has a hit.
     pub newest_only: Option<usize>,
     /// Set with `newest_only` if the same search would cover every message
@@ -2627,6 +2638,7 @@ pub fn search_bounded(
         tool,
         project,
         roles,
+        ..Default::default()
     };
     search_filtered(conn, query, limit, filters, Some(short_scan_rows))
 }
@@ -2646,17 +2658,20 @@ pub fn search_with_roles(
         tool,
         project,
         roles,
+        ..Default::default()
     };
     Ok(search_filtered(conn, query, limit, filters, None)?.hits)
 }
 
-fn search_filtered(
+/// [`search_bounded`] with any filters, or [`search_with_roles`] if `short_scan_rows` is `None`.
+pub fn search_filtered(
     conn: &Connection,
     query: &str,
     limit: usize,
     filters: SearchFilters<'_>,
     short_scan_rows: Option<usize>,
 ) -> Result<BoundedSearch> {
+    filters.prepare(conn)?;
     let terms = parse_search_terms(query);
     let found = |hits: Vec<Hit>, newest_only: Option<usize>| BoundedSearch {
         hits,
@@ -2729,16 +2744,29 @@ fn search_filtered(
     Ok(found(hits, None))
 }
 
-#[derive(Clone, Copy)]
-struct SearchFilters<'a> {
-    tool: Option<&'a str>,
-    project: Option<&'a str>,
-    roles: Option<&'a [Role]>,
+/// What to look for only. All of it is asked before anything is cut to the best or the newest.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SearchFilters<'a> {
+    pub tool: Option<&'a str>,
+    /// A part of the project path.
+    pub project: Option<&'a str>,
+    /// The swapdex account that [`SessionRow::account`] names.
+    pub account: Option<&'a str>,
+    /// Those of the messages.
+    pub roles: Option<&'a [Role]>,
 }
 
 impl SearchFilters<'_> {
+    /// Has to be done before a query with [`Self::add_by_session`] in it.
+    fn prepare(&self, conn: &Connection) -> Result<()> {
+        if self.account.is_some() {
+            crate::account_link::add_to_queries(conn, crate::account_link::load_events())?;
+        }
+        Ok(())
+    }
+
     fn by_session(&self) -> bool {
-        self.tool.is_some() || self.project.is_some()
+        self.tool.is_some() || self.project.is_some() || self.account.is_some()
     }
 
     /// Add what they ask of `f`, a row of `files`, to a condition.
@@ -2754,9 +2782,13 @@ impl SearchFilters<'_> {
                 escape_like(&crate::util::nfc(project))
             )));
         }
+        if let Some(account) = self.account {
+            sql.push_str(" AND session_account(f.tool, f.started) = ?");
+            args.push(Box::new(account.to_string()));
+        }
     }
 
-    /// Whether they let sessions through by tool or project that have at most so many messages
+    /// Whether they are by session and let through sessions that have at most so many messages
     /// together.
     fn leave_at_most(&self, conn: &Connection, messages: usize) -> Result<bool> {
         if !self.by_session() {
@@ -3167,16 +3199,13 @@ fn newest_hits_after(
             .optional()?)
     };
     let mut text_of = conn.prepare_cached(&has_terms_sql(terms))?;
-    const WANTED: &str =
-        "(?1 IS NULL OR tool = ?1) AND (?2 IS NULL OR project LIKE ?2 ESCAPE '\\')";
+    let (mut wanted_sessions, mut wanted_args) = (String::new(), Vec::new());
+    filters.add_by_session(&mut wanted_sessions, &mut wanted_args);
     let mut session = conn.prepare_cached(&format!(
-        "SELECT session_id, tool, path, project, title, started, msg_count, kind,
-                (archived_at IS NOT NULL)
-         FROM files WHERE session_id = ?3 AND {WANTED} LIMIT 1"
+        "SELECT f.session_id, f.tool, f.path, f.project, f.title, f.started, f.msg_count, f.kind,
+                (f.archived_at IS NOT NULL)
+         FROM files f WHERE f.session_id = ?{wanted_sessions} LIMIT 1"
     ))?;
-    let project = filters
-        .project
-        .map(|p| format!("%{}%", escape_like(&crate::util::nfc(p))));
     let mut hit = |id: i64, session_id: &str, role: String| -> Result<Looked> {
         let wanted = |roles: &[Role]| roles.iter().any(|wanted| wanted.label() == role);
         if !filters.roles.is_none_or(wanted) {
@@ -3187,7 +3216,11 @@ fn newest_hits_after(
         let Some(text) = text.optional()? else {
             return Ok(Looked::OtherMessage);
         };
-        let row = session.query_row(params![filters.tool, project, session_id], |r| {
+        let wanted_args = wanted_args.iter().map(|arg| arg.as_ref());
+        let args: Vec<&dyn rusqlite::ToSql> = std::iter::once(&session_id as _)
+            .chain(wanted_args)
+            .collect();
+        let row = session.query_row(args.as_slice(), |r| {
             Ok(SessionRow {
                 last_active: None,
                 session_id: r.get(0)?,
@@ -3222,10 +3255,13 @@ fn newest_hits_after(
         }
         if messages.len() - rest.len() == one_by_one {
             let mut sessions = conn.prepare_cached(&format!(
-                "SELECT DISTINCT session_id FROM files WHERE {WANTED}"
+                "SELECT DISTINCT f.session_id FROM files f WHERE 1=1{wanted_sessions}"
             ))?;
             let sessions = sessions
-                .query_map(params![filters.tool, project], |r| r.get::<_, String>(0))?
+                .query_map(
+                    rusqlite::params_from_iter(wanted_args.iter().map(|arg| arg.as_ref())),
+                    |r| r.get::<_, String>(0),
+                )?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             // Each session is a step at least.
             if sessions.len() < rest.len() {
@@ -3347,7 +3383,7 @@ pub fn search_like(
         SearchFilters {
             tool,
             project,
-            roles: None,
+            ..Default::default()
         },
         None,
     )
@@ -3399,14 +3435,7 @@ fn search_like_terms(
         " x JOIN files f ON f.session_id = x.sid
          WHERE 1=1",
     );
-    if let Some(t) = filters.tool {
-        sql.push_str(" AND f.tool = ?");
-        args.push(Box::new(t.to_string()));
-    }
-    if let Some(p) = filters.project {
-        sql.push_str(" AND f.project LIKE ? ESCAPE '\\'");
-        args.push(Box::new(format!("%{}%", escape_like(&crate::util::nfc(p)))));
-    }
+    filters.add_by_session(&mut sql, &mut args);
     sql.push_str(&format!(
         " GROUP BY f.session_id ORDER BY max(x.mid) DESC LIMIT {limit}"
     ));
@@ -4669,6 +4698,7 @@ mod native_id_tests {
             )
             .unwrap();
         }
+        add_accounts(&conn);
         let roles = [Role::User, Role::Assistant, Role::Tool];
         for _ in 0..600 {
             // Some of a session that has no file.
@@ -4686,43 +4716,57 @@ mod native_id_tests {
         let terms = parse_search_terms("ab");
         let (mut found, mut stopped) = (0, 0);
         for limit in [0, 1, 4, 100] {
-            for tool in [None, Some("a"), Some("none")] {
-                for project in [None, Some("x")] {
-                    for roles in [None, Some(&roles[..1]), Some(&roles[1..])] {
-                        let filters = SearchFilters {
-                            tool,
-                            project,
-                            roles,
-                        };
-                        let of = |one_by_one: usize| {
-                            let (hits, oldest) =
-                                newest_hits_after(&conn, &all, &terms, limit, filters, one_by_one)
-                                    .unwrap();
-                            let hits: Vec<_> = hits
-                                .into_iter()
-                                .map(|h| (h.row.session_id, h.role, h.snippet))
-                                .collect();
-                            (hits, oldest)
-                        };
-                        let expected = of(usize::MAX);
-                        for one_by_one in [0, 1, 7, 90, 470] {
-                            assert_eq!(of(one_by_one), expected, "{limit} {tool:?} {project:?}");
-                        }
-                        // And so does reading the messages of each session, as far as it goes.
-                        let every: Vec<i64> = (1..=600).collect();
-                        let (every, _) =
-                            newest_hits_after(&conn, &every, &terms, limit, filters, usize::MAX)
+            for (tool, project, account) in [
+                (None, None, None),
+                (Some("a"), None, None),
+                (None, Some("x"), None),
+                (Some("a"), Some("x"), None),
+                (Some("none"), None, None),
+                (None, None, Some("work")),
+                (None, None, Some("home")),
+                (Some("b"), Some("x"), Some("home")),
+                (Some("b"), None, Some("work")),
+                (None, None, Some("nobody")),
+            ] {
+                for roles in [None, Some(&roles[..1]), Some(&roles[1..])] {
+                    let filters = SearchFilters {
+                        tool,
+                        project,
+                        account,
+                        roles,
+                    };
+                    let of = |one_by_one: usize| {
+                        let (hits, oldest) =
+                            newest_hits_after(&conn, &all, &terms, limit, filters, one_by_one)
                                 .unwrap();
-                        for most in [Some(0), Some(1), Some(40), Some(600), None] {
-                            let (hits, all_read) =
-                                newest_by_session(&conn, &terms, limit, filters, most).unwrap();
-                            assert!(plain(&every).starts_with(&plain(&hits)), "{most:?}");
-                            assert!(!all_read || hits.len() == every.len(), "{most:?}");
-                            assert!(all_read || most.is_some_and(|most| most < 600));
-                            stopped += usize::from(!all_read);
-                        }
-                        found += expected.0.len();
+                        assert!(all_of_account(&hits, account), "{account:?}");
+                        let hits: Vec<_> = hits
+                            .into_iter()
+                            .map(|h| (h.row.session_id, h.role, h.snippet))
+                            .collect();
+                        (hits, oldest)
+                    };
+                    let expected = of(usize::MAX);
+                    for one_by_one in [0, 1, 7, 90, 470] {
+                        assert_eq!(of(one_by_one), expected, "{limit} {filters:?}");
                     }
+                    // And so does reading the messages of each session, as far as it goes.
+                    let every: Vec<i64> = (1..=600).collect();
+                    let (every, _) =
+                        newest_hits_after(&conn, &every, &terms, limit, filters, usize::MAX)
+                            .unwrap();
+                    for most in [Some(0), Some(1), Some(40), Some(600), None] {
+                        let (hits, all_read) =
+                            newest_by_session(&conn, &terms, limit, filters, most).unwrap();
+                        assert!(plain(&every).starts_with(&plain(&hits)), "{most:?}");
+                        assert!(!all_read || hits.len() == every.len(), "{most:?}");
+                        assert!(all_read || most.is_some_and(|most| most < 600));
+                        stopped += usize::from(!all_read);
+                    }
+                    // As does reading the messages from the newest on.
+                    let hits = search_like_terms(&conn, &terms, limit, filters, None).unwrap();
+                    assert_eq!(plain(&hits), plain(&every), "{limit} {filters:?}");
+                    found += expected.0.len();
                 }
             }
         }
@@ -4741,6 +4785,39 @@ mod native_id_tests {
                 )
             })
             .collect()
+    }
+
+    /// Every other session of `a` is of the account `work`, and nearly all of the others of
+    /// `home`. Some have no account.
+    fn add_accounts(conn: &Connection) {
+        conn.execute(
+            "UPDATE files SET started = CASE rowid % 5
+                 WHEN 0 THEN NULL
+                 WHEN 1 THEN '1970-01-01T00:00:50+00:00'
+                 WHEN 2 THEN '1970-01-01T01:02:30+01:00'
+                 ELSE '1970-01-01T00:02:40+00:00' END",
+            [],
+        )
+        .unwrap();
+        crate::account_link::add_to_queries(conn, switches()).unwrap();
+    }
+
+    fn switches() -> Vec<crate::account_link::SwitchEvent> {
+        [(100, "a", "work"), (200, "a", "home"), (100, "b", "home")]
+            .map(|(ts, tool, account)| crate::account_link::SwitchEvent {
+                ts,
+                tool: tool.into(),
+                account: account.into(),
+                action: "use".into(),
+            })
+            .into()
+    }
+
+    fn all_of_account(hits: &[Hit], account: Option<&str>) -> bool {
+        let of = |row: &SessionRow| {
+            crate::account_link::account_for(&switches(), &row.tool, row.started.as_deref())
+        };
+        account.is_none() || hits.iter().all(|hit| of(&hit.row).as_deref() == account)
     }
 
     fn add_message(conn: &Connection, session: &str, role: Role, text: &str) {
@@ -4782,6 +4859,7 @@ mod native_id_tests {
             [],
         )
         .unwrap();
+        add_accounts(&conn);
         let roles = [Role::User, Role::Assistant, Role::Tool];
         for n in 0..397_usize {
             // Each has a length, and so a rank, of its own. The sessions differ in how good
@@ -4798,13 +4876,20 @@ mod native_id_tests {
         }
         let short = parse_search_terms("ab");
         let mut more = 0;
-        for tool in [None, Some("a")] {
+        for (tool, account) in [
+            (None, None),
+            (Some("a"), None),
+            (None, Some("work")),
+            (None, Some("home")),
+            (Some("a"), Some("home")),
+        ] {
             for project in [None, Some("x")] {
                 for roles in [None, Some(&roles[1..])] {
                     for short_terms in [vec![], vec![&short[0]]] {
                         let filters = SearchFilters {
                             tool,
                             project,
+                            account,
                             roles,
                         };
                         let mut query = RankedQuery {
@@ -4828,6 +4913,7 @@ mod native_id_tests {
                                 assert!(hits
                                     .iter()
                                     .all(|hit| tool.is_none_or(|tool| hit.row.tool == tool)));
+                                assert!(all_of_account(&hits, account), "{account:?}");
                                 if filters.by_session() {
                                     assert_eq!(plain(&hits), plain(expected), "{most} {limit}");
                                 } else {

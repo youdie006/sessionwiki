@@ -163,19 +163,13 @@ pub fn list(
     if !no_sync {
         index::freshen(&mut conn, tool)?;
     }
-    // The @badge filter is computed post-query (annotation happens inside the
-    // query fns), so over-fetch and truncate - filtering the newest `limit`
-    // rows would silently return fewer matches than asked for.
-    let fetch = if account.is_some() {
-        limit.saturating_mul(50).clamp(limit, 50_000)
-    } else {
-        limit
+    let filters = index::SearchFilters {
+        tool,
+        project,
+        account,
+        roles: None,
     };
-    let mut rows = index::recent(&conn, fetch, tool, project, tag, all)?;
-    if let Some(a) = account {
-        rows.retain(|r| r.account.as_deref() == Some(a));
-        rows.truncate(limit);
-    }
+    let rows = index::recent_filtered(&conn, limit, filters, tag, all)?;
     if json {
         println!("{}", serde_json::to_string(&rows)?);
         return Ok(());
@@ -288,11 +282,13 @@ pub fn search_with_options(query: &str, options: SearchOptions<'_>) -> Result<()
     if !no_sync {
         index::freshen(&mut conn, tool)?;
     }
-    let mut hits = index::search_with_roles(&conn, trimmed, limit, tool, project, roles)?;
-    if let Some(a) = account {
-        hits.retain(|h| h.row.account.as_deref() == Some(a));
-        // (search relevance already ordered; post-filter keeps the top matches)
-    }
+    let filters = index::SearchFilters {
+        tool,
+        project,
+        account,
+        roles,
+    };
+    let hits = index::search_filtered(&conn, trimmed, limit, filters, None)?.hits;
     if json {
         let out: Vec<serde_json::Value> = hits
             .iter()
