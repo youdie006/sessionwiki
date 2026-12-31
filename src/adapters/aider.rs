@@ -224,7 +224,11 @@ fn walk(roots: &[PathBuf], guarded: Guarded, found: &dyn Fn(Found) -> bool) {
     let last = roots
         .iter()
         .flat_map(|root| guarded.last.iter().map(move |name| root.join(name)))
-        .filter(|folder| folder.symlink_metadata().is_ok_and(|meta| meta.is_dir()));
+        .filter(|folder| match folder.symlink_metadata() {
+            Ok(meta) => meta.is_dir(),
+            // Of any other error the walk says that it could not read it.
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        });
     let all = roots.iter().map(|root| (root.clone(), MAX_DEPTH));
     for (root, max_depth) in all.chain(last.map(|folder| (folder, MAX_DEPTH - 1))) {
         let is_guarded = |e: &walkdir::DirEntry| {
@@ -787,8 +791,15 @@ mod tests {
         std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(files, [history]);
         assert_eq!(had_error, refused);
-        // That there is no Desktop is no error.
+        // That there is no Desktop is no error, but that it cannot be looked at is one.
         let (_, had_error) = discover_history(&[home.path().into()], MACOS_GUARDED);
         assert!(!had_error);
+        let home = tempfile::tempdir().unwrap();
+        add_history(&home.path().join("Desktop"));
+        let set = |mode| std::fs::set_permissions(home.path(), PermissionsExt::from_mode(mode));
+        set(0o400).unwrap(); // its names can be read, and nothing about them
+        let (_, had_error) = discover_history(&[home.path().into()], MACOS_GUARDED);
+        set(0o700).unwrap();
+        assert_eq!(had_error, refused);
     }
 }
