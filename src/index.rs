@@ -990,7 +990,7 @@ fn reparse_codex_for_mcp_errors(conn: &Connection) -> Result<()> {
 
 /// Stamped on every `files` row this version parses. Raise it with each reader
 /// fix listed in `reparse_after_reader_fixes`.
-pub const READER: i64 = 6;
+pub const READER: i64 = 7;
 
 /// Mark the live rows a fixed reader produces for a re-parse, so the fix
 /// reaches sessions that never change again. Each fix names its rows and the
@@ -1026,6 +1026,12 @@ fn reparse_after_reader_fixes(conn: &Connection) -> Result<()> {
             "(instr(title, 'OpenRig-generated identity context') > 0 \
              OR title LIKE 'From: %' OR title LIKE '[large] From: %')"
                 .to_owned(),
+        ),
+        // 7: a rollout's patch that did not apply and a call the user aborted
+        // are shown as errors.
+        (
+            7,
+            "(tool = 'codex' AND instr(path, char(31)) = 0)".to_owned(),
         ),
     ];
     let stale = fixes
