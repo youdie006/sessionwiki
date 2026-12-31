@@ -987,3 +987,181 @@ fn the_project_filter_matches_its_text_literally() {
     assert_eq!(search("deploy", "my_app"), ["under"], "full-text path");
     assert_eq!(search("ab", "my_app"), ["under"], "short-term path");
 }
+
+/// `count` messages of one session at once, as many as a search looks at before it stops.
+fn seed_many(conn: &Connection, id: &str, count: usize, text: &str) {
+    seed_message(conn, id, text);
+    let first = conn.last_insert_rowid() + 1;
+    conn.execute(
+        "WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+         INSERT INTO messages(session_id, role, text) SELECT ?2, 'user', ?3 FROM n",
+        params![count as i64, id, text],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO msgs(rowid, text) SELECT id, text FROM messages WHERE id >= ?1",
+        [first],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE files SET msg_count = ?1 WHERE session_id = ?2",
+        params![count as i64, id],
+    )
+    .unwrap();
+}
+
+fn move_to(conn: &Connection, id: &str, tool: &str, project: &str) {
+    conn.execute(
+        "UPDATE files SET tool = ?2, project = ?3 WHERE session_id = ?1",
+        params![id, tool, project],
+    )
+    .unwrap();
+}
+
+/// However many newer messages of other sessions have the term. `é` has a case that the index
+/// folds in another way than `LIKE`, so it is not looked up.
+#[test]
+fn a_filter_finds_a_short_term_behind_fifty_thousand_others() {
+    let _guard = LOCK.lock().unwrap();
+    let (conn, _) = fresh_index();
+    seed_role_message(&conn, "tool", Role::Tool, "café 1");
+    seed_message(&conn, "user", "café 2");
+    seed_message(&conn, "user", "no match");
+    move_to(&conn, "tool", "other", "/work/100%/a");
+    move_to(&conn, "user", "other", "/else");
+    seed_many(&conn, "busy", 50_001, "é");
+
+    let search = |tool, project, roles: Option<&[Role]>, rows| {
+        let found = index::search_bounded(&conn, "é", 10, tool, project, roles, rows).unwrap();
+        let ids: Vec<_> = found_ids(&found.hits)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        (ids, found.newest_only)
+    };
+    let both = (vec!["user".to_string(), "tool".to_string()], None);
+    let of = |id: &str| (vec![id.to_string()], None);
+    // For a caller that reads a part only as well, as the filter leaves less than that.
+    for rows in [10, usize::MAX >> 1] {
+        assert_eq!(search(Some("other"), None, None, rows), both);
+        assert_eq!(search(None, Some("100%"), None, rows), of("tool"));
+        assert_eq!(search(None, Some("else"), None, rows), of("user"));
+        assert_eq!(
+            search(Some("other"), None, Some(&[Role::Tool]), rows),
+            of("tool")
+        );
+    }
+    let hits = index::search(&conn, "é", 10, Some("other"), None).unwrap();
+    assert_eq!(found_ids(&hits), ["user", "tool"]);
+    assert_eq!(hits[0].snippet, "caf\u{2}é\u{3} 2");
+    // Nor does one session hide the others without a filter. A caller that reads a part only gets
+    // what that has, however many it asks for, and is told.
+    let hits = index::search(&conn, "é", 10, None, None).unwrap();
+    assert_eq!(found_ids(&hits), ["busy", "user", "tool"]);
+    for (rows, limit, ids, newest_only) in [
+        (1, 1, vec!["busy"], None),
+        (1, 10, vec!["busy"], Some(1)),
+        // The other message of `user` is read before the one with the term.
+        (2, 10, vec!["busy"], Some(2)),
+        (3, 10, vec!["busy", "user"], Some(3)),
+        (3, 2, vec!["busy", "user"], None),
+        (4, 10, vec!["busy", "user", "tool"], None),
+    ] {
+        let found = index::search_bounded(&conn, "é", limit, None, None, None, rows).unwrap();
+        assert_eq!(found_ids(&found.hits), ids, "{rows} {limit}");
+        assert_eq!(found.newest_only, newest_only, "{rows} {limit}");
+    }
+}
+
+/// A sync that writes at the same time replaces messages. The search sees one state of them.
+#[test]
+fn a_session_is_found_while_its_messages_are_replaced() {
+    let _guard = LOCK.lock().unwrap();
+    let (conn, _) = fresh_index();
+    seed_message(&conn, "written", "é");
+    seed_message(&conn, "other", "spare");
+    seed_many(&conn, "long", 4_000, "nothing of it");
+    conn.execute("DELETE FROM messages WHERE session_id = 'other'", [])
+        .unwrap();
+    let writer = index::open().unwrap();
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let until = done.clone();
+    let writing = std::thread::spawn(move || {
+        let mut replaced = 0;
+        while !until.load(Ordering::SeqCst) {
+            // The same message under another id, still older than those of the other session.
+            replaced += writer
+                .execute(
+                    "UPDATE messages SET id = 3 - id WHERE session_id = 'written'",
+                    [],
+                )
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_micros(500));
+        }
+        replaced
+    });
+    let missed = (0..40)
+        .filter(|_| {
+            index::search(&conn, "é", 10, None, None)
+                .unwrap()
+                .is_empty()
+        })
+        .count();
+    done.store(true, Ordering::SeqCst);
+    assert!(writing.join().unwrap() > 1);
+    assert_eq!(missed, 0);
+}
+
+/// A filter that leaves more messages than the caller reads still has the index asked.
+#[test]
+fn a_filter_does_not_keep_a_bounded_search_from_the_index() {
+    let _guard = LOCK.lock().unwrap();
+    let (conn, _) = fresh_index();
+    seed_message(&conn, "oldest", "계정 전환");
+    seed_many(&conn, "newest", 60, "다른 말");
+    let found = index::search_bounded(&conn, "계정", 10, Some("codex"), None, None, 50).unwrap();
+    assert_eq!(found_ids(&found.hits), ["oldest"]);
+    assert_eq!(found.newest_only, None);
+}
+
+/// The same for words, of which the best ranked messages are looked at. A session that the
+/// filter lets through does not hide another one either.
+#[test]
+fn a_filter_finds_a_word_behind_four_thousand_better_ones() {
+    let _guard = LOCK.lock().unwrap();
+    let (conn, _) = fresh_index();
+    seed_role_message(
+        &conn,
+        "long",
+        Role::Tool,
+        "one needle in much more text than the others have",
+    );
+    seed_message(&conn, "short", "one needle in more text");
+    seed_message(&conn, "none", "nothing of it");
+    seed_many(&conn, "same-tool", 4_001, "needle 1");
+    for id in ["long", "short", "none", "same-tool"] {
+        move_to(&conn, id, "other", "/else");
+    }
+    move_to(&conn, "short", "other", "/else/100%");
+    seed_many(&conn, "busy", 4_001, "needle");
+
+    let ids = |query: &str, limit, tool, project, roles: Option<&[Role]>| -> Vec<String> {
+        let hits = index::search_with_roles(&conn, query, limit, tool, project, roles).unwrap();
+        found_ids(&hits).into_iter().map(str::to_owned).collect()
+    };
+    let other = Some("other");
+    assert_eq!(
+        ids("needle", 10, other, None, None),
+        ["same-tool", "short", "long"]
+    );
+    assert_eq!(ids("needle", 2, other, None, None), ["same-tool", "short"]);
+    assert_eq!(ids("needle", 10, None, Some("0%"), None), ["short"]);
+    assert_eq!(
+        ids("needle", 10, other, None, Some(&[Role::Tool])),
+        ["long"]
+    );
+    assert_eq!(ids("needle in", 10, other, None, None), ["short", "long"]);
+    assert_eq!(ids("needle", 10, Some("nobody"), None, None), [""; 0]);
+    let hits = index::search(&conn, "needle", 10, None, Some("0%")).unwrap();
+    assert!(hits[0].snippet.starts_with("one \u{2}needle\u{3} in more"));
+}

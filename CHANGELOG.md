@@ -42,12 +42,34 @@ semantic versioning once it reaches 1.0.
   not complete yet. They answered `[]`, which an agent takes for "there were no
   sessions". The first call also makes the whole index behind its answer; it
   made one of the last 15 minutes, which looked complete from then on.
+
+## [0.35.5] - 2026-12-31
+
+### Fixed
+
+- A search for a common word or character with `--tool` or `--project` finds
+  the sessions that the filter lets through. Only the 4,000 best ranked messages
+  with a word, or the newest 50,000 with a term of one or two characters, were
+  looked at, and the filter came after that: if they were all in sessions of
+  other tools, the result was short or empty and did not say so. On an index of
+  5.2M messages `error --tool gemini` gave 1 session of 7, `error --tool prodex`
+  none of 173, and `이 --tool gemini --role user` none of 19. The
+  `search_sessions` MCP tool and the tool filter of `sessionwiki web` had the
+  same gap. What was found before is still there, in the same order.
+- A search for terms of one or two characters without a filter finds every
+  session as well, however common they are: `이 -n 1000` gave 739. The MCP tool
+  still stops after 200,000 messages if the index does not help with a term,
+  and says so. For a rare letter with a case outside ASCII (`ß`) this takes
+  longer, 4.4 s instead of 3 s on the same index.
 - Codex: a patch that did not apply (`apply_patch verification failed`) and any
   call that the user aborted (`aborted by user after 4.2s`) were shown as `ok`
   by `show`, `brief` and the web page, and with `is_error: false` in the JSON.
   They are errors now, with the reason beside it. Codex sessions that are
   indexed already are read once more on the next sync, which takes about ten
-  minutes for 61 GB of them (#202, reported by yuehsuan).
+  minutes for 61 GB of them (#202, reported by yuehsuan). Run `sessionwiki
+  sync` once after the update: until it is done, another command that syncs
+  first, as `sessionwiki search` does, can end with `database is locked`. With
+  `--no-sync` it does not, nor does the MCP server.
 - Codex: after a thread was reverted, the part since then was listed twice, once
   from its rollout and once from the history database (#203, reported by
   yuehsuan). Codex names that rollout `<thread>_<rollout>` and keeps its items
