@@ -105,40 +105,31 @@ mainPkg.optionalDependencies = Object.fromEntries(
 );
 writeFileSync(mainPkgPath, JSON.stringify(mainPkg, null, 2) + "\n");
 
-// 3) Publish platform packages FIRST (so the main's optionalDependencies
-//    resolve on the registry), then the main. --dry-run packs instead.
+// 3) Publish the platform packages, and the main one only when the files of all of
+//    them can be had. npm leaves an optional package out without an error if it
+//    cannot get it, and the command it installs then has no binary. --dry-run
+//    packs instead. What a run before this one has published is not published again.
+const { publishSummary, wantedSpecs } = createRequire(import.meta.url)("./summary.js");
+const { isServed, waitUntilServed } = createRequire(import.meta.url)("./registry.js");
+const [mainSpec, ...platformSpecs] = wantedSpecs(SCOPE, PLATFORMS, version);
 const npmArgs = dryRun
   ? ["pack", "--pack-destination", buildDir]
   : ["publish", "--access", "public"];
-for (const p of PLATFORMS) sh("npm", npmArgs, { cwd: join(buildDir, p.pkg) });
-sh("npm", npmArgs, { cwd: here });
-
-// Wait for the registry to SERVE what was just published: `npm publish`
-// returning means the write was accepted, not that an install can resolve it.
-const { publishSummary, wantedSpecs } = createRequire(import.meta.url)("./summary.js");
-const unresolved = [];
-if (!dryRun) {
-  for (const spec of wantedSpecs(SCOPE, PLATFORMS, version)) {
-    const deadline = Date.now() + 120_000;
-    for (;;) {
-      let seen = "";
-      try {
-        seen = execFileSync("npm", ["view", spec, "version"], {
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "ignore"],
-        }).trim();
-      } catch {
-        seen = "";
-      }
-      if (seen === version) break;
-      if (Date.now() > deadline) {
-        unresolved.push(spec);
-        break;
-      }
-      execFileSync("sleep", ["3"], { stdio: "ignore" });
-    }
-  }
+for (const [i, p] of PLATFORMS.entries()) {
+  if (!dryRun && (await isServed(platformSpecs[i]))) continue;
+  sh("npm", npmArgs, { cwd: join(buildDir, p.pkg) });
 }
+let unresolved = dryRun ? [] : await waitUntilServed(platformSpecs);
+if (unresolved.length > 0) {
+  console.log(
+    `\nThe main package is NOT published, as npm does not serve these yet:\n` +
+      unresolved.map((s) => `  ${s}`).join("\n") +
+      `\nRun this again when it does.`
+  );
+  process.exit(1);
+}
+sh("npm", npmArgs, { cwd: here });
+if (!dryRun) unresolved = await waitUntilServed([mainSpec]);
 
 if (dryRun) {
   console.log(`\nDRY RUN complete: tarballs in ${buildDir}, nothing published.`);

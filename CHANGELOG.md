@@ -6,6 +6,15 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+### Fixed
+
+- npm: a new version of `@youdie006/sessionwiki` is published only when the files
+  of all four platform packages can be had. For five minutes after 0.35.6 came
+  out the one for Macs with Apple Silicon could not, npm left it out without an
+  error, and the installed command had no binary.
+- npm: if the package with the binary is missing, the command says to install it
+  again, and how. It said first that there was none for the platform.
+
 ## [0.35.6] - 2026-12-31
 
 ### Changed

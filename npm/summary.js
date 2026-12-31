@@ -14,8 +14,8 @@ function publishSummary(version, total, unresolved) {
       `are NOT resolvable yet:\n` +
       unresolved.map((s) => `  ${s}`).join("\n") +
       `\nInstalling this version now can remove a working platform package and ` +
-      `install nothing in its place. Wait for the registry and re-check with ` +
-      `\`npm view <spec> version\` before installing.`,
+      `install nothing in its place. Wait until the file of each can be had: ` +
+      `\`npm view\` shows a version some minutes before that.`,
     ok: false,
   };
 }

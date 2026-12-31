@@ -30,11 +30,14 @@ function binaryPath() {
 
 const bin = binaryPath();
 if (!bin) {
+  const machine = `${process.platform} ${process.arch}`;
   console.error(
-    `sessionwiki: no prebuilt binary for ${process.platform} ${process.arch} ` +
-      "(prebuilt for macOS arm64/x64, Linux x64 and Windows x64). " +
-      "If your platform is one of those, the optional dependency failed to install - " +
-      "reinstall, or use `cargo install sessionwiki`."
+    PKGS[machine]
+      ? `sessionwiki: npm has left out the package with the binary for ${machine}. ` +
+          "Install it again: npm install -g @youdie006/sessionwiki@latest"
+      : `sessionwiki: no prebuilt binary for ${machine} ` +
+          "(prebuilt for macOS arm64/x64, Linux x64 and Windows x64). " +
+          "Use `cargo install sessionwiki`."
   );
   process.exit(1);
 }
