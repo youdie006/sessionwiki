@@ -4,14 +4,17 @@
 //! reconstructed from line prefixes (lower fidelity than the JSONL adapters);
 //! an assistant `#### ` heading or `> ` blockquote is a known misclassification.
 //! No per-message timestamps; `started` is the run header (local time, assumed
-//! UTC). Reads are size-capped; discovery is bounded and logs nothing.
+//! UTC). Reads are size-capped; discovery is bounded, and says only when a
+//! folder kept it waiting.
 
 use crate::adapters::{redacted_first_line, Adapter, Store};
 use crate::model::{Message, Role, Session};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::sync::{mpsc, Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 use walkdir::WalkDir;
 
 struct Run {
@@ -134,7 +137,7 @@ const HISTORY_FILE: &str = ".aider.chat.history.md";
 const MAX_DEPTH: usize = 4;
 const MAX_DIRS: usize = 50_000;
 const MAX_FILES: usize = 5_000;
-const WALK_BUDGET_SECS: u64 = 2;
+const WALK_BUDGET: Duration = Duration::from_secs(2);
 const SKIP_DIRS: &[&str] = &[
     ".git",
     "node_modules",
@@ -158,22 +161,33 @@ const SKIP_DIRS: &[&str] = &[
     ".hg",
 ];
 
-/// Folders directly under home that macOS guards with a consent prompt and
-/// where no code lives: Photos via Pictures, Media Library via Music, Movies,
-/// and the Trash. The default walk skips them, so it never raises a dialog for
-/// a folder that cannot hold an aider history. Desktop, Documents and
-/// Downloads are walked: projects live there, and since macOS binaries are
-/// signed with one stable identity, the grant given once outlives upgrades at
-/// the same install path. SESSIONWIKI_AIDER_ROOTS still walks what it lists.
-const MACOS_GUARDED_HOME_DIRS: &[&str] = &["Pictures", "Movies", "Music", ".Trash"];
+/// Folders directly under home that macOS guards.
+#[derive(Clone, Copy, Default)]
+struct Guarded {
+    /// Not looked at. walkdir 3 does not open what `filter_entry` leaves out; 2 did.
+    left_out: &'static [&'static str],
+    /// Opened after everything else.
+    last: &'static [&'static str],
+}
 
-/// The guarded folders to skip for these roots: only on macOS, and only for
-/// the default walk of home - roots the user listed are walked as given.
-fn guarded_dirs() -> &'static [&'static str] {
+/// No code lives in Photos via Pictures, Media Library via Music, Movies and the
+/// Trash, so the default walk never raises a dialog for one of them. Desktop,
+/// Documents and Downloads are walked: projects live there, and since macOS
+/// binaries are signed with one stable identity, the grant given once outlives
+/// upgrades at the same install path. But until somebody answers, the one that is
+/// opened keeps the walk waiting, so all the others come before.
+const MACOS_GUARDED: Guarded = Guarded {
+    left_out: &["Pictures", "Movies", "Music", ".Trash"],
+    last: &["Desktop", "Documents", "Downloads"],
+};
+
+/// What is guarded for these roots: only on macOS, and only for the default walk
+/// of home - roots the user listed in SESSIONWIKI_AIDER_ROOTS are walked as given.
+fn guarded_dirs() -> Guarded {
     if cfg!(target_os = "macos") && std::env::var_os("SESSIONWIKI_AIDER_ROOTS").is_none() {
-        MACOS_GUARDED_HOME_DIRS
+        MACOS_GUARDED
     } else {
-        &[]
+        Guarded::default()
     }
 }
 
@@ -196,52 +210,174 @@ fn is_skipped(entry: &walkdir::DirEntry) -> bool {
             .is_some_and(|n| SKIP_DIRS.contains(&n))
 }
 
-/// Find `.aider.chat.history.md` files under `roots`, bounded and reading
-/// nothing but matching files. Returns (files, had_error). `had_error` is set on
-/// ANY cap-hit or walk error so the indexer skips deletion reconciliation on a
-/// partial result (the only safe guard for this rootless adapter). Logs nothing.
-fn discover_history(roots: &[PathBuf], guarded: &[&str]) -> (Vec<PathBuf>, bool) {
-    let mut files = Vec::new();
-    let mut had_error = false;
-    let mut dirs = 0usize;
-    let start = Instant::now();
-    'outer: for root in roots {
+/// What a walk comes upon.
+enum Found {
+    /// It opens this folder next, unless it is too deep.
+    Folder(PathBuf),
+    History(PathBuf),
+    /// Something could not be read, for want of a permission for example.
+    Unread,
+}
+
+/// Look for histories under `roots` until `found` returns false.
+fn walk(roots: &[PathBuf], guarded: Guarded, found: &dyn Fn(Found) -> bool) {
+    let last = roots
+        .iter()
+        .flat_map(|root| guarded.last.iter().map(move |name| root.join(name)))
+        .filter(|folder| match folder.symlink_metadata() {
+            Ok(meta) => meta.is_dir(),
+            // Of any other error the walk says that it could not read it.
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        });
+    let all = roots.iter().map(|root| (root.clone(), MAX_DEPTH));
+    for (root, max_depth) in all.chain(last.map(|folder| (folder, MAX_DEPTH - 1))) {
+        let is_guarded = |e: &walkdir::DirEntry| {
+            max_depth == MAX_DEPTH
+                && e.depth() == 1
+                && e.file_type().is_dir()
+                && e.file_name()
+                    .to_str()
+                    .is_some_and(|n| guarded.left_out.contains(&n) || guarded.last.contains(&n))
+        };
         let walker = WalkDir::new(root)
-            .max_depth(MAX_DEPTH)
+            .max_depth(max_depth)
             .follow_links(false) // never escape via symlinks (first walk over user space)
             .into_iter()
-            .filter_entry(|e| {
-                !(is_skipped(e)
-                    || (e.depth() == 1
-                        && e.file_type().is_dir()
-                        && e.file_name().to_str().is_some_and(|n| guarded.contains(&n))))
-            });
+            .filter_entry(|e| !(is_skipped(e) || is_guarded(e)));
         for entry in walker {
-            if start.elapsed().as_secs() >= WALK_BUDGET_SECS {
-                had_error = true;
-                break 'outer;
-            }
-            match entry {
-                Ok(e) => {
-                    if e.file_type().is_dir() {
-                        dirs += 1;
-                        if dirs > MAX_DIRS {
-                            had_error = true;
-                            break 'outer;
-                        }
-                    } else if e.file_name() == HISTORY_FILE {
-                        files.push(e.into_path());
-                        if files.len() > MAX_FILES {
-                            had_error = true;
-                            break 'outer;
-                        }
-                    }
-                }
-                Err(_) => had_error = true, // permission etc.: incomplete walk
+            let go_on = match entry {
+                Ok(e) if e.file_type().is_dir() => found(Found::Folder(e.into_path())),
+                Ok(e) if e.file_name() == HISTORY_FILE => found(Found::History(e.into_path())),
+                Ok(_) => true,
+                Err(_) => found(Found::Unread),
+            };
+            if !go_on {
+                return;
             }
         }
     }
-    (files, had_error)
+}
+
+/// What came of a walk in the time it had.
+#[derive(Debug, Default, PartialEq)]
+struct Walked {
+    files: Vec<PathBuf>,
+    /// Not everything was looked at.
+    partial: bool,
+    /// The folder that the walk was still waiting for at the end.
+    waits_for: Option<PathBuf>,
+}
+
+/// How far a walk has come.
+#[derive(Default)]
+struct Progress {
+    files: Vec<PathBuf>,
+    partial: bool,
+    folders: usize,
+    /// The last folder, and when it was found.
+    current: Option<(PathBuf, Instant)>,
+    /// Nobody waits for it any more, or it has found too much.
+    ended: bool,
+}
+
+impl Progress {
+    /// Whether to go on.
+    fn add(&mut self, what: Found) -> bool {
+        if self.ended {
+            return false;
+        }
+        match what {
+            Found::Folder(folder) => {
+                self.current = Some((folder, Instant::now()));
+                self.folders += 1;
+            }
+            Found::History(file) => self.files.push(file),
+            Found::Unread => self.partial = true,
+        }
+        if self.folders > MAX_DIRS || self.files.len() > MAX_FILES {
+            (self.ended, self.partial) = (true, true);
+        }
+        !self.ended
+    }
+}
+
+/// Do `walk` in a thread of its own, for no longer than `budget`. To open a folder can take for
+/// ever: macOS keeps the call waiting until somebody answers whether that is allowed, and a
+/// network drive until it is back. Nobody else could sync meanwhile.
+///
+/// A thread that waits cannot be ended. `waiting` has it, and there is no other walk before it
+/// is through.
+fn walk_within(
+    budget: Duration,
+    waiting: &Mutex<Option<JoinHandle<()>>>,
+    walk: impl FnOnce(&dyn Fn(Found) -> bool) + Send + 'static,
+) -> Walked {
+    let nothing = Walked {
+        partial: true,
+        ..Default::default()
+    };
+    let mut waiting = waiting.lock().unwrap_or_else(PoisonError::into_inner);
+    if waiting.as_ref().is_some_and(|walker| !walker.is_finished()) {
+        return nothing;
+    }
+    let progress = Arc::new(Mutex::new(Progress::default()));
+    // Nothing is sent. It is closed when the thread ends, in whatever way.
+    let (open, closed) = mpsc::channel::<()>();
+    let of_walk = Arc::clone(&progress);
+    let walker = std::thread::Builder::new().spawn(move || {
+        let _open = open;
+        walk(&|what| {
+            let mut progress = of_walk.lock().unwrap_or_else(PoisonError::into_inner);
+            progress.add(what)
+        });
+    });
+    let Ok(walker) = walker else {
+        return nothing;
+    };
+    let in_time = closed.recv_timeout(budget) != Err(mpsc::RecvTimeoutError::Timeout);
+    let mut progress = progress.lock().unwrap_or_else(PoisonError::into_inner);
+    progress.ended = true;
+    let mut walked = Walked {
+        files: std::mem::take(&mut progress.files),
+        partial: progress.partial || !in_time,
+        waits_for: None,
+    };
+    if in_time {
+        walked.partial |= walker.join().is_err();
+    } else {
+        // A large home takes that long as well, but there is always another folder in it.
+        let last = progress.current.take();
+        walked.waits_for = last
+            .filter(|(_, at)| at.elapsed() >= budget / 2)
+            .map(|(folder, _)| folder);
+        *waiting = Some(walker);
+    }
+    walked
+}
+
+/// Find `.aider.chat.history.md` files under `roots`, bounded and reading
+/// nothing but matching files. Returns (files, had_error). `had_error` is set on
+/// ANY cap-hit or walk error so the indexer skips deletion reconciliation on a
+/// partial result (the only safe guard for this rootless adapter).
+fn discover_history(roots: &[PathBuf], guarded: Guarded) -> (Vec<PathBuf>, bool) {
+    static WAITING: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+    let roots = roots.to_vec();
+    let walked = walk_within(WALK_BUDGET, &WAITING, move |found| {
+        walk(&roots, guarded, found)
+    });
+    if let Some(folder) = &walked.waits_for {
+        let asks = if cfg!(target_os = "macos") {
+            " macOS may be asking on the screen whether sessionwiki may read it."
+        } else {
+            ""
+        };
+        eprintln!(
+            "[aider] {} does not open, so no history was looked for in it and after it.{asks} \
+             SESSIONWIKI_AIDER_ROOTS can name the folders to look in instead.",
+            folder.display()
+        );
+    }
+    (walked.files, walked.partial)
 }
 
 /// U+001F, matching the shared-store key separator used by the OpenCode adapter,
@@ -505,48 +641,165 @@ mod tests {
         )
         .unwrap();
 
-        let (files, had_error) = discover_history(&[dir.path().to_path_buf()], &[]);
+        let (files, had_error) = discover_history(&[dir.path().to_path_buf()], Guarded::default());
         assert_eq!(files.len(), 1, "found the repo file, skipped node_modules");
         assert!(files[0].ends_with(".aider.chat.history.md"));
         assert!(!had_error);
+    }
+
+    fn add_history(folder: &Path) -> PathBuf {
+        std::fs::create_dir_all(folder).unwrap();
+        let file = folder.join(HISTORY_FILE);
+        std::fs::write(&file, "x\n").unwrap();
+        file
     }
 
     /// macOS asks before any process reads Pictures (Photos), Music or Movies,
     /// and the default walk of home entered them: on one Mac, 23 Photos
     /// prompts in three days for an adapter that found nothing there. Those
     /// media folders are skipped directly under the walked home; Documents and
-    /// other folders where projects live are still walked.
+    /// other folders where projects live are still walked, but those that macOS
+    /// asks about after the others.
     #[test]
-    fn the_default_walk_skips_folders_macos_guards() {
+    fn the_default_walk_skips_folders_macos_guards_or_leaves_them_for_the_end() {
         let home = tempfile::tempdir().unwrap();
-        for guarded in MACOS_GUARDED_HOME_DIRS.iter().chain(&["Documents"]) {
-            let repo = home.path().join(guarded).join("proj");
-            std::fs::create_dir_all(&repo).unwrap();
-            std::fs::write(repo.join(HISTORY_FILE), "x\n").unwrap();
+        let at = |folder: &str| home.path().join(folder);
+        for name in MACOS_GUARDED.left_out {
+            add_history(&at(name));
         }
-        let code = home.path().join("code/proj");
-        std::fs::create_dir_all(&code).unwrap();
-        std::fs::write(code.join(HISTORY_FILE), "x\n").unwrap();
+        add_history(&at("a/b/c/too-deep"));
+        add_history(&at("Documents/b/c/too-deep"));
         // A folder with a guarded name deeper down is just a folder.
-        let nested = home.path().join("code/Pictures");
-        std::fs::create_dir_all(&nested).unwrap();
-        std::fs::write(nested.join(HISTORY_FILE), "x\n").unwrap();
+        let mut histories = vec![
+            add_history(&at("a/b/c")),
+            add_history(&at("code/Documents")),
+            add_history(&at("code/Pictures")),
+            add_history(&at("zoo/proj")),
+            add_history(&at("Desktop")),
+            add_history(&at("Documents/b/c")),
+            add_history(&at("Downloads/proj")),
+        ];
 
-        let (files, had_error) =
-            discover_history(&[home.path().to_path_buf()], MACOS_GUARDED_HOME_DIRS);
-        let mut found: Vec<_> = files
-            .iter()
-            .map(|f| f.strip_prefix(home.path()).unwrap().to_path_buf())
-            .collect();
+        let found = std::cell::RefCell::new(vec![]);
+        walk(&[home.path().into()], MACOS_GUARDED, &|what| {
+            match what {
+                Found::Folder(_) => {}
+                Found::History(file) => found.borrow_mut().push(file),
+                Found::Unread => panic!("all of it can be read"),
+            }
+            true
+        });
+        let mut found = found.into_inner();
+        assert_eq!(found[4..], histories[4..]);
         found.sort();
-        assert_eq!(
-            found,
-            [
-                std::path::PathBuf::from("Documents/proj").join(HISTORY_FILE),
-                std::path::PathBuf::from("code/Pictures").join(HISTORY_FILE),
-                std::path::PathBuf::from("code/proj").join(HISTORY_FILE),
-            ]
-        );
+        histories.sort();
+        assert_eq!(found, histories);
+
+        let (mut files, had_error) = discover_history(&[home.path().into()], MACOS_GUARDED);
+        files.sort();
+        assert_eq!(files, histories);
         assert!(!had_error);
+        // Somebody can name a folder that would be skipped.
+        let (files, had_error) = discover_history(&[at("Pictures")], Guarded::default());
+        assert_eq!(files, [at("Pictures").join(HISTORY_FILE)]);
+        assert!(!had_error);
+    }
+
+    /// As with a question of macOS that nobody answers.
+    #[test]
+    fn a_folder_that_does_not_open_does_not_hold_the_walk() {
+        let waiting = Mutex::new(None);
+        let budget = Duration::from_secs(2);
+        let (answer, answered) = mpsc::channel::<()>();
+        let began = Instant::now();
+        let (done, walked) = mpsc::channel();
+        std::thread::scope(|all| {
+            all.spawn(|| {
+                let walked = walk_within(budget, &waiting, move |found| {
+                    found(Found::Folder("code".into()));
+                    found(Found::History("code/a".into()));
+                    found(Found::History("code/b".into()));
+                    found(Found::Folder("Desktop".into()));
+                    let _ = answered.recv();
+                });
+                done.send(walked).unwrap();
+            });
+            let walked = walked.recv_timeout(Duration::from_secs(20));
+            let took = began.elapsed();
+            if walked.is_err() {
+                answer.send(()).unwrap(); // so that the test ends
+            }
+            let expected = Walked {
+                files: vec!["code/a".into(), "code/b".into()],
+                partial: true,
+                waits_for: Some("Desktop".into()),
+            };
+            assert_eq!(walked, Ok(expected));
+            assert!(took >= budget, "{took:?}");
+        });
+
+        // Nor does each sync of a server leave one more thread behind.
+        let again = walk_within(budget, &waiting, |found| {
+            found(Found::History("of a second walk".into()));
+        });
+        assert!(again.partial && again.files.is_empty() && again.waits_for.is_none());
+        answer.send(()).unwrap();
+        while waiting
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|w| !w.is_finished())
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let whole = walk_within(Duration::from_secs(20), &waiting, |found| {
+            found(Found::History("c".into()));
+        });
+        assert_eq!((whole.files.len(), whole.partial), (1, false));
+    }
+
+    /// A home that is too large for the time is cut, but no folder is to blame.
+    #[test]
+    fn a_walk_without_an_end_is_cut() {
+        let waiting = Mutex::new(None);
+        let walked = walk_within(Duration::from_secs(2), &waiting, |found| {
+            while found(Found::Folder("one of many".into())) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        assert!(walked.partial && walked.waits_for.is_none(), "{walked:?}");
+        // It does not go on for itself.
+        let walker = waiting.into_inner().unwrap().unwrap();
+        let end = Instant::now() + Duration::from_secs(20);
+        while !walker.is_finished() {
+            assert!(Instant::now() < end, "nobody waits for it");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_read_makes_the_walk_partial() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let history = add_history(&home.path().join("code"));
+        let shut = home.path().join("shut");
+        std::fs::create_dir(&shut).unwrap();
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let refused = std::fs::read_dir(&shut).is_err(); // not to root
+        let (files, had_error) = discover_history(&[home.path().into()], MACOS_GUARDED);
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(files, [history]);
+        assert_eq!(had_error, refused);
+        // That there is no Desktop is no error, but that it cannot be looked at is one.
+        let (_, had_error) = discover_history(&[home.path().into()], MACOS_GUARDED);
+        assert!(!had_error);
+        let home = tempfile::tempdir().unwrap();
+        add_history(&home.path().join("Desktop"));
+        let set = |mode| std::fs::set_permissions(home.path(), PermissionsExt::from_mode(mode));
+        set(0o400).unwrap(); // its names can be read, and nothing about them
+        let (_, had_error) = discover_history(&[home.path().into()], MACOS_GUARDED);
+        set(0o700).unwrap();
+        assert_eq!(had_error, refused);
     }
 }

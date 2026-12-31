@@ -6,6 +6,25 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+### Fixed
+
+- A folder that does not open no longer holds a sync for ever. The search for
+  aider histories walks the home folder, and macOS keeps a program waiting that
+  opens Desktop, Documents or Downloads until somebody answers its question on
+  the screen. On a Mac that nobody looked at, a scheduled `sessionwiki sync`
+  stood still like that and held the lock, so the index got no new sessions. The
+  walk ends after two seconds now whatever it waits for, keeps what it has
+  found, and names the folder. Before, the two seconds were looked at between
+  two folders only.
+- That walk opens Desktop, Documents and Downloads after all other folders on
+  macOS, so a question about them does not keep it from the histories elsewhere.
+  In a home so large that the walk does not get through it in two seconds, those
+  three are what it does not reach; `SESSIONWIKI_AIDER_ROOTS` can name them.
+- Whoever waits for another sessionwiki, or uses the index as it is meanwhile,
+  hears which process it is and since when it has been at it. One that stands
+  still can be found and ended. (Not on Windows, where a locked file cannot be
+  read.)
+
 ## [0.35.7] - 2026-12-31
 
 ### Fixed

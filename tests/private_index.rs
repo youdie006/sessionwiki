@@ -201,3 +201,68 @@ fn one_syncs_at_a_time() {
     let (_, found, said) = beside("search --json -- zebras", 1);
     assert!(found && !said.contains("Another"), "{said}");
 }
+
+/// One that stands still keeps all others from syncing until it is ended, and
+/// nothing said which it was.
+#[test]
+fn whoever_waits_for_a_sync_hears_whose_it_is() {
+    let home = Home::new();
+    let sync = || {
+        Command::new(env!("CARGO_BIN_EXE_sessionwiki"))
+            .arg("sync")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CODEX_HOME")
+            .env_remove("SESSIONWIKI_AIDER_ROOTS")
+            .env("HOME", home.0.path())
+            .env("SESSIONWIKI_DATA", home.data())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let search = || {
+        let run = home.run("search --json -- zebras", &[]);
+        assert!(String::from_utf8_lossy(&run.stdout).contains("zebras"));
+        String::from_utf8_lossy(&run.stderr).into_owned()
+    };
+    let lock = home.data().join("sync.lock");
+    let in_lock = || std::fs::read_to_string(&lock).unwrap();
+    assert!(sync().wait().unwrap().success());
+    assert_eq!(in_lock(), "", "nobody has it");
+
+    // A pipe that nobody writes to: whoever opens it to read waits.
+    let pipe = home.0.path().join("code/.aider.chat.history.md");
+    std::fs::create_dir(pipe.parent().unwrap()).unwrap();
+    assert!(Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .unwrap()
+        .success());
+    let killed = "4000000000"; // left by one that was killed, and longer than the next
+    std::fs::write(&lock, killed).unwrap();
+    let mut still = sync();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while ["", killed].contains(&in_lock().as_str()) && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let since = std::fs::metadata(&lock).unwrap().modified().unwrap();
+    let since = chrono::DateTime::<chrono::Local>::from(since).format("%Y-%m-%d %H:%M");
+    let whose = format!("sessionwiki (process {}, since {since}) is", still.id());
+    let said = search();
+    let mut waits = sync();
+    let mut first_line = String::new();
+    let mut waits_said = std::io::BufReader::new(waits.stderr.take().unwrap());
+    std::io::BufRead::read_line(&mut waits_said, &mut first_line).unwrap();
+    std::fs::remove_file(&pipe).unwrap();
+    still.kill().unwrap();
+    still.wait().unwrap();
+    assert!(waits.wait().unwrap().success());
+    assert!(said.contains(&format!("{whose} updating the index; this is")));
+    assert!(first_line.contains(&format!("{whose} updating the index; waiting")));
+    assert_eq!(in_lock(), "", "the one that was ended is not named again");
+
+    // One of an earlier version does not say who it is.
+    let other = std::fs::File::options().write(true).open(&lock).unwrap();
+    other.lock().unwrap();
+    let said = search();
+    assert!(said.contains("Another sessionwiki is updating"), "{said}");
+}

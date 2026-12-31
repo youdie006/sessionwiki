@@ -781,11 +781,30 @@ fn needs_setup(conn: &Connection) -> bool {
     !ready().unwrap_or(false)
 }
 
+/// A lock that this process holds until it is dropped. The number of the process is in the
+/// file as long, for [`whose_turn`]. One that was killed leaves its number, until the next.
+struct Turn(std::fs::File);
+
+impl Turn {
+    fn new(mut file: std::fs::File) -> Self {
+        // It is only for a message.
+        let _ = file.set_len(0);
+        let _ = write!(file, "{}", std::process::id());
+        Self(file)
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        // The next one can be of a version that does not write its own.
+        let _ = self.0.set_len(0);
+    }
+}
+
 /// The lock of this name beside the index, or `None` when another process still
 /// holds it after `patience`. `wait` is called once if there is something to wait
-/// for. It is given back when the file in it is dropped. On a file system without
-/// locks everybody goes at once, as all did before.
-fn my_turn(name: &str, patience: Duration, wait: impl FnOnce()) -> Option<Option<std::fs::File>> {
+/// for. On a file system without locks everybody goes at once, as all did before.
+fn my_turn(name: &str, patience: Duration, wait: impl FnOnce()) -> Option<Option<Turn>> {
     let lock = || -> Result<std::fs::File> {
         let path = db_path()?.with_file_name(name);
         create_private(&path)?;
@@ -798,18 +817,33 @@ fn my_turn(name: &str, patience: Duration, wait: impl FnOnce()) -> Option<Option
     let mut wait = Some(wait);
     loop {
         match file.try_lock() {
-            Ok(()) => return Some(Some(file)),
+            Ok(()) => return Some(Some(Turn::new(file))),
             Err(std::fs::TryLockError::Error(_)) => return Some(None),
             Err(std::fs::TryLockError::WouldBlock) => {}
         }
         if began.elapsed() >= patience {
             return None;
         }
+        // Whoever has just got it needs a moment to write its number.
+        std::thread::sleep(Duration::from_millis(50));
         if let Some(wait) = wait.take() {
             wait();
         }
-        std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Which process holds the lock of this name and since when, to put behind "Another
+/// sessionwiki". Nothing if it is one of a version that does not say, or on Windows, where
+/// nobody else can read a locked file.
+fn whose_turn(name: &str) -> String {
+    let held = || -> Option<String> {
+        let path = db_path().ok()?.with_file_name(name);
+        let process: u32 = std::fs::read_to_string(&path).ok()?.parse().ok()?;
+        let since = std::fs::metadata(&path).ok()?.modified().ok()?;
+        let since = chrono::DateTime::<chrono::Local>::from(since).format("%Y-%m-%d %H:%M");
+        Some(format!(" (process {process}, since {since})"))
+    };
+    held().unwrap_or_default()
 }
 
 /// Whether there is anything a migration could lose.
@@ -1607,8 +1641,9 @@ pub fn freshen(conn: &mut Connection, only_tool: Option<&str>) -> Result<()> {
         return sync(conn, only_tool);
     }
     let Some(turn) = my_turn(SYNC_LOCK, FRESHEN_WAITS, || ()) else {
+        let whose = whose_turn(SYNC_LOCK);
         eprintln!(
-            "Another sessionwiki is updating the index; this is what stands in it until then."
+            "Another sessionwiki{whose} is updating the index; this is what stands in it until then."
         );
         return Ok(());
     };
@@ -1636,7 +1671,8 @@ pub fn sync_bounded(
     let first = is_incomplete(conn)?;
     let turn = my_turn(SYNC_LOCK, Duration::MAX, || {
         let what = if first { "making" } else { "updating" };
-        eprintln!("Another sessionwiki is {what} the index; waiting for it.");
+        let whose = whose_turn(SYNC_LOCK);
+        eprintln!("Another sessionwiki{whose} is {what} the index; waiting for it.");
     });
     sync_in_turn(conn, only_tool, since)?;
     drop(turn);
