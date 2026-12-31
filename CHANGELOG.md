@@ -6,6 +6,20 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+### Fixed
+
+- A search for a common word or character with `--tool` or `--project` finds
+  the sessions that the filter lets through. Only the 4,000 best ranked messages
+  with a word, or the newest 50,000 with a term of one or two characters, were
+  looked at, and the filter came after that: if they were all in sessions of
+  other tools, the result was short or empty and did not say so. On an index of
+  5.2M messages `error --tool gemini` gave 1 session of 7, `error --tool prodex`
+  none of 173, and `이 --tool gemini --role user` none of 19. The
+  `search_sessions` MCP tool and the tool filter of `sessionwiki web` had the
+  same gap. What was found before is still there, in the same order.
+- A search for a common term of one or two characters without a filter finds
+  more sessions if many are asked for: `이 -n 1000` gave 739.
+
 ## [0.35.4] - 2026-12-30
 
 ### Fixed
