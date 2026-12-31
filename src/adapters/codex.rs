@@ -1132,7 +1132,8 @@ mod tests {
         ];
         let printed = [
             json!("aborted by user after 4.2s\nand then it went on"),
-            json!("aborted by user after lunch"),
+            json!("aborted by user after three tries"),
+            json!("the log ends here:\naborted by user"),
             json!("the job was aborted by user after 4.2s"),
             json!(r#"{"output":"aborted by user after 4.2s","metadata":{"exit_code":0}}"#),
             json!("Exit code: 0\nWall time: 1 seconds\nOutput:\naborted by user"),
