@@ -1392,7 +1392,7 @@ fn fold_moved_copy(
     if session.tool != "codex" {
         return Ok(());
     }
-    let Some(native) = native_id_of(key) else {
+    let Some(rollout) = rollout_id_of(key) else {
         return Ok(());
     };
     // Not only rows already archived: the old row can still be live when the
@@ -1403,13 +1403,13 @@ fn fold_moved_copy(
             "SELECT path, session_id, msg_count, archived_at IS NOT NULL FROM files
              WHERE tool = 'codex' AND path <> ?1 AND instr(lower(path), ?2) > 0",
         )?
-        .query_map(params![key, native], |r| {
+        .query_map(params![key, rollout], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
     for (path, sid, count, archived) in kept {
         if sid == session.id
-            || native_id_of(&path).as_deref() != Some(native.as_str())
+            || rollout_id_of(&path).as_deref() != Some(rollout.as_str())
             || count > session.messages.len() as i64
             || (!archived && std::path::Path::new(&path).exists())
         {
@@ -2057,6 +2057,22 @@ fn ser_native_id<S: serde::Serializer>(path: &str, s: S) -> Result<S::Ok, S::Err
 pub fn native_id_of(path: &str) -> Option<String> {
     let name = std::path::Path::new(path).file_name()?.to_string_lossy();
     find_uuid(&name)
+}
+
+/// The id of the rollout that a Codex path stands for, which tells one copy of
+/// a conversation from another. It is the native id, except after a revert:
+/// Codex goes on in a new `rollout-<ts>-<thread>_<rollout>.jsonl` then, leaves
+/// the first rollout as it is, and keeps the items of each in its history db
+/// under the id of the rollout.
+pub(crate) fn rollout_id_of(path: &str) -> Option<String> {
+    let name = std::path::Path::new(path).file_name()?.to_string_lossy();
+    let thread = find_uuid(&name)?;
+    let name = name.to_ascii_lowercase();
+    let rollout = name
+        .split_once(&format!("{thread}_"))
+        .and_then(|(_, after)| after.get(..36))
+        .filter(|id| is_uuid_bytes(id.as_bytes()));
+    Some(rollout.map_or(thread, str::to_owned))
 }
 
 /// The first canonical UUID (8-4-4-4-12 hex with dashes) appearing in `s`,
@@ -4019,6 +4035,33 @@ mod native_id_tests {
         // Files with no uuid in the name have no native id (not every tool keys
         // sessions this way).
         assert_eq!(native_id_of("/x/opencode.db#session-42"), None);
+        assert_eq!(rollout_id_of(CODEX).as_deref(), Some(CODEX_UUID));
+        assert_eq!(rollout_id_of("/x/opencode.db#session-42"), None);
+        // After a revert: the thread first, then the rollout.
+        let other = CLAUDE_UUID;
+        for (path, id) in [
+            (
+                format!("/s/rollout-2026-10-01T10-00-00-{CODEX_UUID}_{other}.jsonl"),
+                other,
+            ),
+            (
+                format!("/s/rollout-2026-10-01T10-00-00-{CODEX_UUID}_{other}.jsonl.zst"),
+                other,
+            ),
+            (
+                format!("/s/rollout-2026-10-01T10-00-00-{CODEX_UUID}_a-copy-that-somebody-made-of-the-session.jsonl"),
+                CODEX_UUID,
+            ),
+            (format!("/h/thread_history_1.sqlite\u{1f}{other}"), other),
+            (
+                format!("/{CODEX_UUID}_{CODEX_UUID}/rollout-{other}.jsonl"),
+                other,
+            ),
+        ] {
+            assert_eq!(rollout_id_of(&path).as_deref(), Some(id), "{path}");
+        }
+        let reverted = format!("/s/rollout-2026-10-01T10-00-00-{CODEX_UUID}_{other}.jsonl");
+        assert_eq!(native_id_of(&reverted).as_deref(), Some(CODEX_UUID));
     }
 
     #[test]

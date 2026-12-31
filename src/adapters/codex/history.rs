@@ -49,7 +49,7 @@ impl CodexHistory {
         )
     }
 
-    /// Native ids of every rollout on disk, from the file names alone.
+    /// The ids of every rollout on disk, from the file names alone.
     fn rollout_ids(&self, home: &Path, had_error: &mut bool) -> HashSet<String> {
         let mut ids = HashSet::new();
         for dir in ["sessions", "archived_sessions"] {
@@ -63,7 +63,7 @@ impl CodexHistory {
                 };
                 let name = entry.file_name().to_string_lossy();
                 if entry.file_type().is_file() && name.starts_with("rollout-") {
-                    if let Some(id) = crate::index::native_id_of(&name) {
+                    if let Some(id) = crate::index::rollout_id_of(&name) {
                         ids.insert(id);
                     }
                 }
