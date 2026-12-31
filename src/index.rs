@@ -61,8 +61,85 @@ pub fn db_path() -> Result<PathBuf> {
             }
         }
     }
-    std::fs::create_dir_all(&dir)?;
+    make_dir(&dir)?;
     Ok(dir.join("index.db"))
+}
+
+/// Creates the data directory, closed to other users. One that is there already
+/// is left as it is: `SESSIONWIKI_DATA` can name a directory with other things in
+/// it, and the files of the index are closed by themselves.
+fn make_dir(dir: &Path) -> std::io::Result<()> {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut make = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+    // Another first run may have been quicker.
+    make.recursive(true).create(dir)
+}
+
+/// The index path, with the index and what SQLite and the migrations keep beside
+/// it readable by their owner only. The originals are (Claude Code and Codex
+/// write theirs with mode 0600), and this copy holds the same words, even after
+/// they are gone. An index made by an earlier version is closed here too. SQLite
+/// gives `-wal` and `-shm` the mode of the database itself.
+fn private_db_path(create: bool) -> Result<PathBuf> {
+    let db = db_path()?;
+    if create && !db.exists() {
+        create_private(&db)?;
+    }
+    #[cfg(unix)]
+    {
+        for suffix in ["", "-wal", "-shm"] {
+            let mut name = db.clone().into_os_string();
+            name.push(suffix);
+            close_to_others(Path::new(&name));
+        }
+        for version in BASELINE_DURABLE_VERSION..latest_durable_version() {
+            close_to_others(&backup_path(&db, version));
+        }
+    }
+    Ok(db)
+}
+
+fn latest_durable_version() -> i64 {
+    DURABLE_MIGRATIONS
+        .iter()
+        .map(|m| m.version)
+        .max()
+        .unwrap_or(BASELINE_DURABLE_VERSION)
+}
+
+/// An empty file only its owner can read. SQLite takes an empty file for a new
+/// database, also as the target of `VACUUM INTO`.
+fn create_private(path: &Path) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path).map(drop)
+}
+
+/// Takes the rights of everybody but the owner away. Where that is not allowed
+/// (a file of somebody else, a file system without modes) the index still opens.
+#[cfg(unix)]
+fn close_to_others(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = std::fs::metadata(path) else {
+        return;
+    };
+    let mode = meta.permissions().mode() & 0o7777;
+    if mode & 0o077 != 0 {
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode & 0o700));
+    }
+}
+
+fn backup_path(db: &Path, durable: i64) -> PathBuf {
+    db.with_extension(format!("db.bak-v{durable}"))
 }
 
 /// The index path IF it already exists - with none of the directory creation or
@@ -671,7 +748,7 @@ mod migration_tests {
 pub fn open_readonly() -> Result<Connection> {
     use rusqlite::OpenFlags;
     let conn = Connection::open_with_flags(
-        db_path()?,
+        private_db_path(false)?,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
     )?;
     conn.busy_timeout(std::time::Duration::from_millis(5000))?;
@@ -679,7 +756,7 @@ pub fn open_readonly() -> Result<Connection> {
 }
 
 pub fn open() -> Result<Connection> {
-    let conn = Connection::open(db_path()?)?;
+    let conn = Connection::open(private_db_path(true)?)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.busy_timeout(std::time::Duration::from_millis(5000))?;
@@ -736,15 +813,12 @@ pub fn open() -> Result<Connection> {
     // Durable-table versioning, independent of user_version (the cache). `meta`
     // was opened before any cache schema changes above.
     let durable = read_or_init_durable_version(&conn)?;
-    let latest = DURABLE_MIGRATIONS
-        .iter()
-        .map(|m| m.version)
-        .max()
-        .unwrap_or(BASELINE_DURABLE_VERSION);
+    let latest = latest_durable_version();
     if durable < latest {
         // Back up the irreplaceable durable data before the first migration runs.
-        let bak = db_path()?.with_extension(format!("db.bak-v{durable}"));
+        let bak = backup_path(&db_path()?, durable);
         let _ = std::fs::remove_file(&bak);
+        create_private(&bak)?;
         conn.execute("VACUUM INTO ?1", params![bak.to_string_lossy()])?;
         run_durable_migrations(&conn, DURABLE_MIGRATIONS)?;
     }
@@ -1459,7 +1533,31 @@ pub fn sync_bounded(
         Some(t) => adapters::named(t),
         None => adapters::all(),
     };
+    if is_empty(conn)? {
+        tell_first_time()?;
+    }
     sync_with(conn, &adapters, since)
+}
+
+fn is_empty(conn: &Connection) -> Result<bool> {
+    let sql = "SELECT NOT EXISTS (SELECT 1 FROM files) AND NOT EXISTS (SELECT 1 FROM archive)";
+    Ok(conn.query_row(sql, [], |r| r.get(0))?)
+}
+
+/// What is about to be made, where, and what becomes of it: said before the
+/// first session is read. Not a question, for a program that reads the answer
+/// of `--json` or speaks to the MCP server could not answer one.
+fn tell_first_time() -> Result<()> {
+    eprintln!(
+        "Making a searchable copy of the AI sessions on this machine in {}. It stays on this machine.",
+        db_path()?.display()
+    );
+    if std::env::var_os("SESSIONWIKI_NO_ARCHIVE").is_none() {
+        eprintln!(
+            "The copy is kept when a tool deletes a session. Set SESSIONWIKI_NO_ARCHIVE=1 to drop it then."
+        );
+    }
+    Ok(())
 }
 
 /// Like [`sync_bounded`], but over an explicit adapter list instead of the

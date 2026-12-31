@@ -6,6 +6,25 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+### Changed
+
+- Before the first index is made, two lines on stderr say what is about to
+  happen: that a searchable copy of the AI sessions on this machine is made,
+  where it lies, that it stays on this machine, that it is kept when a tool
+  deletes a session, and that `SESSIONWIKI_NO_ARCHIVE=1` turns that off. Until
+  now the first search read every session and said only `indexed 12/12`. The
+  output on stdout is the same, also with `--json`.
+
+### Fixed
+
+- The index can be read by its owner only. It was made with the usual mask of
+  the system, which on most of them lets every user of the machine read it
+  (0644), while Claude Code writes its sessions with 0600. `index.db`, its
+  `-wal` and `-shm`, and the backups before a migration have the mode 0600 now,
+  and a new data directory has 0700. An index that is there already is closed
+  the next time it is opened. A data directory that is there already keeps its
+  mode, because `SESSIONWIKI_DATA` can name one with other things in it.
+
 ## [0.35.4] - 2026-12-30
 
 ### Fixed
