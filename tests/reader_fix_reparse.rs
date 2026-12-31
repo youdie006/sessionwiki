@@ -118,6 +118,7 @@ fn each_reader_fix_marks_only_its_rows() {
         ("/s/rollout-three.jsonl", "codex", 3),
         ("/c/four.jsonl", "claude-code", 4),
         ("/g/chats/four.jsonl", "gemini", 4),
+        ("/s/rollout-current.jsonl", "codex", index::READER),
         ("/c/current.jsonl", "claude-code", index::READER),
     ] {
         conn.execute(
@@ -151,7 +152,11 @@ fn each_reader_fix_marks_only_its_rows() {
         "fix 3 covers rollouts"
     );
     assert_eq!(mtime(&conn, "/c/two.jsonl"), -1, "fix 5 covers Claude");
-    assert_eq!(mtime(&conn, history), 5, "history threads are not in fix 3");
+    assert_eq!(
+        mtime(&conn, history),
+        5,
+        "history threads are not in fix 3 or 7"
+    );
     assert_eq!(
         mtime(&conn, "/s/rollout-two.jsonl"),
         -1,
@@ -162,8 +167,13 @@ fn each_reader_fix_marks_only_its_rows() {
     }
     assert_eq!(
         mtime(&conn, "/s/rollout-three.jsonl"),
+        -1,
+        "fix 7 covers rollouts"
+    );
+    assert_eq!(
+        mtime(&conn, "/s/rollout-current.jsonl"),
         5,
-        "rollouts had fix 3 already"
+        "a current rollout stays"
     );
     assert_eq!(mtime(&conn, "/c/four.jsonl"), -1, "fix 5 covers Claude");
     assert_eq!(

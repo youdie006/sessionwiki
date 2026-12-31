@@ -656,3 +656,125 @@ fn a_history_db_written_moments_ago_is_read_on_every_sync() {
     sync_with(&mut c, &adapters(home.path()), None).unwrap();
     assert!(thread_scans() > scans);
 }
+
+/// What Codex names the rollout that a thread continues in after a revert:
+/// `<thread>_<rollout>`. The first rollout stays as it is, and the history db
+/// keeps the items of each under the id of the rollout.
+fn reverted(thread: &str, rollout: &str) -> String {
+    format!("{thread}_{rollout}")
+}
+
+const REVERTED: &str = "019a0000-0000-7000-8000-000000000003";
+
+#[test]
+fn a_reverted_thread_is_read_from_its_rollouts_alone() {
+    let home = tempfile::tempdir().unwrap();
+    rollout(home.path(), "sessions", LIVE, "before the revert");
+    let name = reverted(LIVE, REVERTED);
+    rollout(home.path(), "sessions", &name, "after the revert");
+    history(
+        home.path(),
+        &[
+            (LIVE, "user", &[user("before the revert")]),
+            (REVERTED, "user", &[user("after the revert")]),
+        ],
+    );
+    let mut c = index();
+    sync_with(&mut c, &adapters(home.path()), None).unwrap();
+    assert_eq!(codex_rows(&c).len(), 2, "{:?}", codex_rows(&c));
+    assert_eq!(messages_matching(&c, "before the revert"), 1);
+    assert_eq!(messages_matching(&c, "after the revert"), 1);
+}
+
+/// The rollout after the revert does not hold what was said before it.
+#[test]
+fn what_was_said_before_a_revert_is_read_from_history_without_its_rollout() {
+    let home = tempfile::tempdir().unwrap();
+    let name = reverted(GONE, REVERTED);
+    rollout(home.path(), "sessions", &name, "after the revert");
+    history(
+        home.path(),
+        &[
+            (GONE, "user", &[user("before the revert")]),
+            (REVERTED, "user", &[user("after the revert")]),
+        ],
+    );
+    let mut c = index();
+    sync_with(&mut c, &adapters(home.path()), None).unwrap();
+    assert_eq!(messages_matching(&c, "before the revert"), 1);
+    assert_eq!(messages_matching(&c, "after the revert"), 1);
+}
+
+/// The two have the thread's id in common, but neither is a copy of the other.
+#[test]
+fn a_rollout_does_not_replace_the_kept_one_from_the_other_side_of_a_revert() {
+    let after = reverted(LIVE, REVERTED);
+    for (kept, read) in [(LIVE, &*after), (&*after, LIVE)] {
+        let home = tempfile::tempdir().unwrap();
+        let first = rollout(home.path(), "sessions", kept, "the kept one");
+        let mut c = index();
+        sync_with(&mut c, &adapters(home.path()), None).unwrap();
+        std::fs::remove_file(first).unwrap();
+        sync_with(&mut c, &adapters(home.path()), None).unwrap();
+
+        rollout(home.path(), "sessions", read, "the other one");
+        sync_with(&mut c, &adapters(home.path()), None).unwrap();
+        assert_eq!(messages_matching(&c, "the kept one"), 1, "{kept}");
+        assert_eq!(messages_matching(&c, "the other one"), 1, "{kept}");
+        let archived = codex_rows(&c).into_iter().map(|(_, archived)| archived);
+        let mut archived: Vec<bool> = archived.collect();
+        archived.sort_unstable();
+        assert_eq!(archived, [false, true], "{kept}");
+    }
+}
+
+#[test]
+fn a_rollout_after_a_revert_that_is_archived_is_listed_once() {
+    let home = tempfile::tempdir().unwrap();
+    let name = reverted(LIVE, REVERTED);
+    let first = rollout(home.path(), "sessions", &name, "after the revert");
+    let mut c = index();
+    sync_with(&mut c, &adapters(home.path()), None).unwrap();
+    std::fs::remove_file(first).unwrap();
+    let moved = rollout(home.path(), "archived_sessions", &name, "after the revert");
+    sync_with(&mut c, &adapters(home.path()), None).unwrap();
+    let rows = codex_rows(&c);
+    assert_eq!(rows, [(moved.to_string_lossy().into_owned(), false)]);
+}
+
+/// An index that an earlier version filled has the history row as well.
+#[test]
+fn the_second_listing_of_a_reverted_thread_goes_away() {
+    let home = tempfile::tempdir().unwrap();
+    history(
+        home.path(),
+        &[(REVERTED, "user", &[user("after the revert")])],
+    );
+    let mut c = index();
+    sync_with(&mut c, &adapters(home.path()), None).unwrap();
+    let (row, _) = codex_rows(&c).remove(0);
+    let sid: String = c
+        .query_row("SELECT session_id FROM files", [], |r| r.get(0))
+        .unwrap();
+    c.execute(
+        "INSERT INTO tags(session_id, tag) VALUES (?1, 'kept')",
+        [&sid],
+    )
+    .unwrap();
+
+    let name = reverted(LIVE, REVERTED);
+    let path = rollout(home.path(), "sessions", &name, "after the revert");
+    sync_with(&mut c, &adapters(home.path()), None).unwrap();
+    let rows = codex_rows(&c);
+    assert_eq!(rows, [(path.to_string_lossy().into_owned(), false)]);
+    assert_ne!(rows[0].0, row);
+    assert_eq!(messages_matching(&c, "after the revert"), 1);
+    let tag: String = c
+        .query_row(
+            "SELECT tag FROM tags t JOIN files f ON f.session_id = t.session_id",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tag, "kept");
+}

@@ -29,17 +29,33 @@ semantic versioning once it reaches 1.0.
   runs ended with `database is locked` or an error about the backup; with eight
   at once, 56 of 64. They set up a new index one after the other now, and a new
   index gets no backup, for there is nothing in it.
-- A run that comes while another one makes the first index says so on stderr
-  and waits for it. Until now it ended with `database is locked` after five
-  seconds, which is what every search did during the minutes that a first index
-  of thousands of sessions takes.
-- The first index can be stopped. It was one transaction for each tool, so what
-  had been read was lost, and the next run began from nothing. A sync keeps what
-  it has read every two seconds now.
+- One process at a time brings the index up to date. While a sync took long,
+  as the first one of thousands of sessions does or one after an upgrade that
+  reads them all again, every other command ended with `database is locked`
+  after five seconds. A search, a list and the like wait up to five seconds now,
+  use the index as it is after that, and say so on stderr. Without an index they
+  wait for the first one, and `sessionwiki sync` always waits.
+- A sync can be stopped. It was one transaction for each tool, so what had been
+  read was lost, and the next run began from nothing. It keeps what it has read
+  every two seconds now.
 - The MCP tools say when sessions are missing because the index is not there or
   not complete yet. They answered `[]`, which an agent takes for "there were no
   sessions". The first call also makes the whole index behind its answer; it
   made one of the last 15 minutes, which looked complete from then on.
+- Codex: a patch that did not apply (`apply_patch verification failed`) and any
+  call that the user aborted (`aborted by user after 4.2s`) were shown as `ok`
+  by `show`, `brief` and the web page, and with `is_error: false` in the JSON.
+  They are errors now, with the reason beside it. Codex sessions that are
+  indexed already are read once more on the next sync, which takes about ten
+  minutes for 61 GB of them (#202, reported by yuehsuan).
+- Codex: after a thread was reverted, the part since then was listed twice, once
+  from its rollout and once from the history database (#203, reported by
+  yuehsuan). Codex names that rollout `<thread>_<rollout>` and keeps its items
+  under the second id, but only the first was compared. The second listing goes
+  away on the next sync, and its tags and note move to the one that stays.
+- Codex: when the rollout from before a revert was gone, its archived copy was
+  deleted from the index as soon as the rollout after the revert was as long,
+  as if it were the same conversation under a new path. It stays now.
 
 ## [0.35.4] - 2026-12-30
 
