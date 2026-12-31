@@ -161,7 +161,7 @@ pub fn list(
 ) -> Result<()> {
     let mut conn = index::open()?;
     if !no_sync {
-        index::sync(&mut conn, tool)?;
+        index::freshen(&mut conn, tool)?;
     }
     // The @badge filter is computed post-query (annotation happens inside the
     // query fns), so over-fetch and truncate - filtering the newest `limit`
@@ -286,7 +286,7 @@ pub fn search_with_options(query: &str, options: SearchOptions<'_>) -> Result<()
     }
     let mut conn = index::open()?;
     if !no_sync {
-        index::sync(&mut conn, tool)?;
+        index::freshen(&mut conn, tool)?;
     }
     let mut hits = index::search_with_roles(&conn, trimmed, limit, tool, project, roles)?;
     if let Some(a) = account {
@@ -418,7 +418,7 @@ pub fn recall(
     }
     let mut conn = index::open()?;
     if !no_sync {
-        index::sync(&mut conn, tool)?;
+        index::freshen(&mut conn, tool)?;
     }
     let hits = index::search(&conn, trimmed, limit, tool, project)?;
     if hits.is_empty() {
@@ -989,7 +989,7 @@ fn resolve_lazy(
     // for a needless walk of every store (notably the large Codex one).
     let mut matches = index::resolve(conn, id)?;
     if matches.is_empty() && !no_sync {
-        index::sync(conn, None)?;
+        index::freshen(conn, None)?;
         matches = index::resolve(conn, id)?;
     }
     if matches.is_empty() {
@@ -1290,7 +1290,7 @@ pub fn summarize(
     force: bool,
 ) -> Result<()> {
     let mut conn = index::open()?;
-    index::sync(&mut conn, tool)?;
+    index::freshen(&mut conn, tool)?;
 
     let targets = match id {
         Some(id) => vec![resolve_one(&conn, id)?],
@@ -1556,7 +1556,7 @@ pub fn digest(
         .with_context(|| format!("--since '{since}' is out of range"))?;
     let mut conn = index::open()?;
     if !no_sync {
-        index::sync(&mut conn, tool)?;
+        index::freshen(&mut conn, tool)?;
     }
     // recent() returns newest-first main sessions with the tool/project filters;
     // keep the ones inside the window.
@@ -1677,7 +1677,7 @@ pub fn digest(
 pub fn trace(path: &str, json: bool, no_sync: bool) -> Result<()> {
     let mut conn = index::open()?;
     if !no_sync {
-        index::sync(&mut conn, None)?;
+        index::freshen(&mut conn, None)?;
     }
     let mut hits = index::sessions_for_file(&conn, path, 20)?;
     // A full path that matches nothing is usually a folder that has been
@@ -1853,7 +1853,7 @@ pub fn blame(file: &str, range: Option<(usize, usize)>, json: bool, no_sync: boo
     };
     let mut conn = index::open()?;
     if !no_sync {
-        index::sync(&mut conn, None)?;
+        index::freshen(&mut conn, None)?;
     }
     // Query the index with the repo-relative path: its suffix match then catches
     // both Claude Code's absolute touched paths and Codex's relative ones.

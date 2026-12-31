@@ -400,6 +400,10 @@ telemetry, no accounts. The index is local; originals are opened read-only. The
 one feature that touches an LLM is `summarize`, and it does so by running a CLI
 *you* chose, locally, only when you invoke it.
 
+The first command that builds the index says so before it reads anything, and
+where the copy lies. Only you can read it (mode 0600). To be rid of it, delete
+`~/.local/share/sessionwiki`; sessions whose originals are gone go with it.
+
 Because the index can outlive the original sessions, recognizable credentials
 such as API keys and tokens are replaced with `[redacted:<kind>]` before text
 is stored. The patterns favour precision, so an unusual token format can still
