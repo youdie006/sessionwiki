@@ -757,12 +757,20 @@ mod tests {
     /// A home that is too large for the time is cut, but no folder is to blame.
     #[test]
     fn a_walk_without_an_end_is_cut() {
-        let walked = walk_within(Duration::from_secs(2), &Mutex::new(None), |found| {
+        let waiting = Mutex::new(None);
+        let walked = walk_within(Duration::from_secs(2), &waiting, |found| {
             while found(Found::Folder("one of many".into())) {
                 std::thread::sleep(Duration::from_millis(1));
             }
         });
         assert!(walked.partial && walked.waits_for.is_none(), "{walked:?}");
+        // It does not go on for itself.
+        let walker = waiting.into_inner().unwrap().unwrap();
+        let end = Instant::now() + Duration::from_secs(20);
+        while !walker.is_finished() {
+            assert!(Instant::now() < end, "nobody waits for it");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[cfg(unix)]
