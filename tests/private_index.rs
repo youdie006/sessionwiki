@@ -201,3 +201,55 @@ fn one_syncs_at_a_time() {
     let (_, found, said) = beside("search --json -- zebras", 1);
     assert!(found && !said.contains("Another"), "{said}");
 }
+
+/// One that stands still keeps all others from syncing until it is ended, and
+/// nothing said which it was.
+#[test]
+fn whoever_waits_for_a_sync_hears_whose_it_is() {
+    let home = Home::new();
+    let sync = |bin: &mut Command| {
+        bin.arg("sync")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CODEX_HOME")
+            .env("HOME", home.0.path())
+            .env("SESSIONWIKI_DATA", home.data())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let bin = || Command::new(env!("CARGO_BIN_EXE_sessionwiki"));
+    // It leaves its number in the lock, which counts as long as the lock is held.
+    let mut first = sync(&mut bin());
+    assert!(first.wait().unwrap().success());
+    let lock = home.data().join("sync.lock");
+    let left = std::fs::read_to_string(&lock).unwrap();
+    assert_eq!(left, first.id().to_string());
+
+    let other = std::fs::File::options().write(true).open(&lock).unwrap();
+    other.lock().unwrap();
+    std::fs::write(&lock, "4242").unwrap();
+    let since = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    other.set_modified(since).unwrap();
+    let since = chrono::DateTime::<chrono::Local>::from(since).format("%Y-%m-%d %H:%M");
+    let whose = format!("Another sessionwiki (process 4242, since {since}) is updating");
+    let run = home.run("search --json -- zebras", &[]);
+    let said = String::from_utf8_lossy(&run.stderr).into_owned();
+    assert!(said.contains(&whose), "{said}");
+
+    // One of an earlier version does not say.
+    std::fs::write(&lock, "").unwrap();
+    let run = home.run("search --json -- zebras", &[]);
+    let said = String::from_utf8_lossy(&run.stderr).into_owned();
+    assert!(said.contains("Another sessionwiki is updating"), "{said}");
+
+    std::fs::write(&lock, "4242").unwrap();
+    other.set_modified(std::time::SystemTime::now()).unwrap();
+    let waits = sync(&mut bin());
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let me = waits.id().to_string();
+    other.unlock().unwrap();
+    let said = waits.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&said.stderr).into_owned();
+    assert!(said.contains("(process 4242, since "), "{said}");
+    assert_eq!(std::fs::read_to_string(&lock).unwrap(), me);
+}
