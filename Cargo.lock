@@ -635,7 +635,7 @@ dependencies = [
 
 [[package]]
 name = "sessionwiki"
-version = "0.35.6"
+version = "0.35.7"
 dependencies = [
  "anyhow",
  "chrono",

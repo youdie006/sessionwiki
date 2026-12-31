@@ -6,6 +6,8 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+## [0.35.7] - 2026-12-31
+
 ### Fixed
 
 - `search --account` and `list --account` find the sessions of that account
