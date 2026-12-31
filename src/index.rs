@@ -7,6 +7,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// Where a legacy index would sit, given where this one is going.
 ///
@@ -752,14 +753,68 @@ pub fn open_readonly() -> Result<Connection> {
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
     )?;
     conn.busy_timeout(std::time::Duration::from_millis(5000))?;
+    // Another process has made the file and not yet what belongs in it.
+    let begun: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'files')",
+        [],
+        |r| r.get(0),
+    )?;
+    anyhow::ensure!(begun, "there is no index yet");
     Ok(conn)
 }
 
+/// Whether `open` has more to do than to look: an index that is new, was only
+/// begun, or is of an earlier version. One that cannot be read right now counts.
+fn needs_setup(conn: &Connection) -> bool {
+    let ready = || -> Result<bool> {
+        let journal: String = conn.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
+        if journal != "wal" || cache_schema_needs_work(conn)? {
+            return Ok(false);
+        }
+        let version: String = conn.query_row(
+            "SELECT value FROM meta WHERE key = 'durable_version'",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(version.parse::<i64>()? >= latest_durable_version())
+    };
+    !ready().unwrap_or(false)
+}
+
+/// Waits until no other process holds the lock of this name beside the index,
+/// after calling `wait` if one does. It is over when the file is dropped. On a
+/// file system without locks everybody goes at once, as all did before.
+fn my_turn(name: &str, wait: impl FnOnce()) -> Option<std::fs::File> {
+    let path = db_path().ok()?.with_file_name(name);
+    create_private(&path).ok()?;
+    let file = std::fs::File::options().write(true).open(path).ok()?;
+    if let Err(std::fs::TryLockError::WouldBlock) = file.try_lock() {
+        wait();
+        file.lock().ok()?;
+    }
+    Some(file)
+}
+
+/// Whether there is anything a migration could lose.
+fn has_durable_rows(conn: &Connection) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM summaries) OR EXISTS (SELECT 1 FROM tags)
+            OR EXISTS (SELECT 1 FROM notes) OR EXISTS (SELECT 1 FROM archive)",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
 pub fn open() -> Result<Connection> {
-    let conn = Connection::open(private_db_path(true)?)?;
+    let db = private_db_path(true)?;
+    let conn = Connection::open(&db)?;
+    conn.busy_timeout(std::time::Duration::from_millis(5000))?;
+    // Two first runs at the same moment (a hook and a search, say) got in each
+    // other's way in about half of the cases: SQLite waits for nobody while it
+    // changes the journal mode, and both made and removed the same backup.
+    let turn = needs_setup(&conn).then(|| my_turn("setup.lock", || ()));
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
-    conn.busy_timeout(std::time::Duration::from_millis(5000))?;
     create_meta_schema(&conn)?;
     if cache_schema_needs_work(&conn)? {
         conn.execute_batch("BEGIN IMMEDIATE")?;
@@ -794,7 +849,7 @@ pub fn open() -> Result<Connection> {
                     )?;
                     conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
                     // Rebuilt rows restart at rowid 1; the fix-ups start over.
-                    for key in FIXUP_MARKS {
+                    for key in FIXUP_MARKS.iter().chain([&FIRST_SYNC]) {
                         conn.execute("DELETE FROM meta WHERE key = ?1", [key])?;
                     }
                 }
@@ -815,13 +870,16 @@ pub fn open() -> Result<Connection> {
     let durable = read_or_init_durable_version(&conn)?;
     let latest = latest_durable_version();
     if durable < latest {
-        // Back up the irreplaceable durable data before the first migration runs.
-        let bak = backup_path(&db_path()?, durable);
-        let _ = std::fs::remove_file(&bak);
-        create_private(&bak)?;
-        conn.execute("VACUUM INTO ?1", params![bak.to_string_lossy()])?;
+        if has_durable_rows(&conn)? {
+            // Back up the irreplaceable durable data before the first migration runs.
+            let bak = backup_path(&db, durable);
+            let _ = std::fs::remove_file(&bak);
+            create_private(&bak)?;
+            conn.execute("VACUUM INTO ?1", params![bak.to_string_lossy()])?;
+        }
         run_durable_migrations(&conn, DURABLE_MIGRATIONS)?;
     }
+    drop(turn);
     // Replay archived sessions into the cache whenever any are missing from it
     // - after a schema bump (which dropped the cache) or if the cache was
     // cleared some other way. Gated on a count so a normal open does nothing.
@@ -1533,10 +1591,61 @@ pub fn sync_bounded(
         Some(t) => adapters::named(t),
         None => adapters::all(),
     };
-    if is_empty(conn)? {
-        tell_first_time()?;
+    // One process at a time makes the first index. The others would read the
+    // same sessions once more, and give up after five seconds without the lock.
+    let turn = is_incomplete(conn)?.then(|| {
+        my_turn("first.lock", || {
+            eprintln!("Another sessionwiki is making the index; waiting for it.")
+        })
+    });
+    let incomplete = is_incomplete(conn)?;
+    if incomplete {
+        mark_first_sync(conn, "begun")?;
     }
-    sync_with(conn, &adapters, since)
+    let mut first = is_empty(conn)?;
+    // Not to somebody who has no session yet: they would hear it at every command.
+    sync_with_progress(conn, &adapters, since, &mut |now| {
+        if first && now.total.is_some_and(|total| total > 0) {
+            first = false;
+            tell_first_time();
+        }
+    })?;
+    if incomplete && only_tool.is_none() && since.is_none() {
+        mark_first_sync(conn, "done")?;
+    }
+    drop(turn);
+    Ok(())
+}
+
+/// Says in `meta` whether every session has been read once. An index of before
+/// this mark has none, and counts as complete when it holds a session.
+const FIRST_SYNC: &str = "first_sync";
+
+fn mark_first_sync(conn: &Connection, state: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO meta(key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![FIRST_SYNC, state],
+    )?;
+    Ok(())
+}
+
+/// Whether sessions may be missing because the first sync is not over: it is
+/// running, was stopped, or read one tool or the last minutes only.
+pub fn is_incomplete(conn: &Connection) -> Result<bool> {
+    let state: Option<String> = conn
+        .query_row("SELECT value FROM meta WHERE key = ?1", [FIRST_SYNC], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    match state {
+        Some(state) => Ok(state != "done"),
+        None => Ok(conn.query_row(
+            "SELECT NOT EXISTS (SELECT 1 FROM files WHERE archived_at IS NULL)",
+            [],
+            |r| r.get(0),
+        )?),
+    }
 }
 
 fn is_empty(conn: &Connection) -> Result<bool> {
@@ -1547,17 +1656,17 @@ fn is_empty(conn: &Connection) -> Result<bool> {
 /// What is about to be made, where, and what becomes of it: said before the
 /// first session is read. Not a question, for a program that reads the answer
 /// of `--json` or speaks to the MCP server could not answer one.
-fn tell_first_time() -> Result<()> {
+fn tell_first_time() {
+    let place = db_path().unwrap_or_default();
     eprintln!(
         "Making a searchable copy of the AI sessions on this machine in {}. It stays on this machine.",
-        db_path()?.display()
+        place.display()
     );
     if std::env::var_os("SESSIONWIKI_NO_ARCHIVE").is_none() {
         eprintln!(
             "The copy is kept when a tool deletes a session. Set SESSIONWIKI_NO_ARCHIVE=1 to drop it then."
         );
     }
-    Ok(())
 }
 
 /// Like [`sync_bounded`], but over an explicit adapter list instead of the
@@ -1572,6 +1681,9 @@ pub fn sync_with(
 ) -> Result<()> {
     sync_with_progress(conn, adapters, since, &mut |_| {})
 }
+
+/// A sync that is stopped keeps what it has read up to the last of these.
+const SAVE_EVERY: Duration = Duration::from_secs(2);
 
 /// A snapshot of the work attempted for one adapter during a sync.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1705,8 +1817,14 @@ pub fn sync_with_progress(
                     store.keys.iter().map(|(k, t)| (k.as_str(), *t)).collect();
                 let total = pending.len();
                 let mut failed = 0usize;
-                let tx = conn.transaction()?;
+                let mut tx = conn.transaction()?;
+                let mut saved = Instant::now();
                 for (i, key) in pending.iter().enumerate() {
+                    if saved.elapsed() > SAVE_EVERY {
+                        tx.commit()?;
+                        tx = conn.transaction()?;
+                        saved = Instant::now();
+                    }
                     if progress {
                         eprint!("\r[{tool}] indexing {}/{total}", i + 1);
                         std::io::stderr().flush().ok();
@@ -1826,8 +1944,14 @@ pub fn sync_with_progress(
         let total = pending.len();
         let mut done = 0usize;
         let mut failed = 0usize;
-        let tx = conn.transaction()?;
+        let mut tx = conn.transaction()?;
+        let mut saved = Instant::now();
         for (path, mtime, size) in pending {
+            if saved.elapsed() > SAVE_EVERY {
+                tx.commit()?;
+                tx = conn.transaction()?;
+                saved = Instant::now();
+            }
             done += 1;
             if progress {
                 eprint!("\r[{tool}] indexing {done}/{total}");
@@ -5056,6 +5180,40 @@ mod embedder_hook_tests {
         );
         sync_with(&mut conn, &adapters, None).unwrap();
         (home, path, adapters, conn)
+    }
+
+    /// The first sync of many sessions was one transaction for each tool:
+    /// stopped after minutes, it began from nothing the next time.
+    #[test]
+    fn a_long_sync_keeps_what_it_has_read_when_it_is_stopped() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("sessions/2026/01/01");
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["aaa", "bbb", "ccc"] {
+            let file = format!("rollout-2026-01-01T10-00-00-{name}.jsonl");
+            write_rollout(&dir.join(file), &["alpha"]);
+        }
+        let adapters: Vec<Box<dyn Adapter>> =
+            vec![Box::new(crate::adapters::Codex::in_home(home.path()))];
+        let db = home.path().join("index.db");
+        let mut conn = Connection::open(&db).unwrap();
+        create_cache_schema(&conn).unwrap();
+        let count = |conn: &Connection| -> i64 {
+            conn.query_row("SELECT count(*) FROM files", [], |r| r.get(0))
+                .unwrap()
+        };
+        let mut kept = Vec::new();
+        sync_with_progress(&mut conn, &adapters, None, &mut |now| {
+            if now.done == 1 {
+                std::thread::sleep(SAVE_EVERY + Duration::from_millis(100));
+            }
+            if now.done > 0 {
+                kept.push(count(&Connection::open(&db).unwrap()));
+            }
+        })
+        .unwrap();
+        assert_eq!(kept, [0, 1, 1]);
+        assert_eq!(count(&conn), 3);
     }
 
     /// A live session grows on almost every sync. Rewriting all its rows made

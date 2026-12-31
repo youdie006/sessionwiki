@@ -103,3 +103,126 @@ fn golden_handshake_search_and_stream_purity() {
         "ESC in the seeded title is stripped"
     );
 }
+
+#[cfg(unix)]
+fn is_all_there(home: &std::path::Path) -> bool {
+    let only_look = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+    let Ok(conn) = rusqlite::Connection::open_with_flags(home.join("index/index.db"), only_look)
+    else {
+        return false;
+    };
+    let state = "SELECT value FROM meta WHERE key = 'first_sync'";
+    conn.query_row(state, [], |r| r.get::<_, String>(0))
+        .is_ok_and(|state| state == "done")
+}
+
+/// One call, and the text blocks of its answer.
+#[cfg(unix)]
+fn ask(home: &std::path::Path, tool: &str, args: &str) -> (Vec<String>, bool) {
+    use std::io::{BufRead, BufReader};
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sessionwiki"))
+        .arg("mcp")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("CODEX_HOME")
+        .env("HOME", home)
+        .env("SESSIONWIKI_DATA", home.join("index"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(
+        stdin,
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"{tool}","arguments":{args}}}}}"#
+    )
+    .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    // The server of an agent stays: what it does behind its answer goes on.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < end && !is_all_there(home) {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    drop(stdin);
+    child.wait().unwrap();
+    let answer: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let result = &answer["result"];
+    let blocks = result["content"].as_array().unwrap();
+    let texts = blocks
+        .iter()
+        .map(|b| b["text"].as_str().unwrap().to_owned())
+        .collect();
+    (texts, result["isError"] == true)
+}
+
+/// An agent that asks before there is an index got `[]`, which reads as "there
+/// have been no sessions", and what was made behind it held those of the last
+/// 15 minutes only.
+#[cfg(unix)]
+#[test]
+fn without_an_index_it_says_so_and_makes_all_of_it() {
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join(".claude/projects/-work");
+    std::fs::create_dir_all(&project).unwrap();
+    let id = "11111111-2222-4333-8444-555555555555";
+    let file = project.join(format!("{id}.jsonl"));
+    let said = r#""cwd":"/work","timestamp":"2026-12-01T10:00:00Z","message":{"role":"user","content":"count the zebras"}"#;
+    std::fs::write(
+        &file,
+        format!("{{\"type\":\"user\",\"sessionId\":\"{id}\",{said}}}\n"),
+    )
+    .unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 86_400);
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+
+    let calls = [
+        ("search_sessions", r#"{"query":"zebras"}"#),
+        ("recent_sessions", "{}"),
+        ("trace_file", r#"{"path":"a.rs"}"#),
+        ("related_sessions", r#"{"id":"1111"}"#),
+    ];
+    for (tool, args) in calls {
+        let _ = std::fs::remove_dir_all(home.path().join("index"));
+        let (texts, error) = ask(home.path(), tool, args);
+        assert!(!error, "{tool}: {texts:?}");
+        assert_eq!(texts[0], "[]", "{tool}");
+        assert!(texts[1].contains("being made"), "{tool}: {texts:?}");
+        // It has been made behind that answer, with the session of a month ago.
+        let (texts, _) = ask(home.path(), "search_sessions", r#"{"query":"zebras"}"#);
+        assert!(texts[0].contains("zebras"), "{tool}: {texts:?}");
+        assert_eq!(texts.len(), 1, "{tool}: {texts:?}");
+    }
+    for tool in ["session_window", "get_session_brief"] {
+        let _ = std::fs::remove_dir_all(home.path().join("index"));
+        let (texts, error) = ask(home.path(), tool, &format!(r#"{{"id":"{id}"}}"#));
+        assert!(error, "{tool}: {texts:?}");
+        assert!(texts[0].contains("being made"), "{tool}: {texts:?}");
+    }
+
+    // Whoever stopped the first run halfway has an index that is not all there.
+    let index = home.path().join("index/index.db");
+    let conn = rusqlite::Connection::open(index).unwrap();
+    let begun = "INSERT OR REPLACE INTO meta(key, value) VALUES('first_sync', 'begun')";
+    conn.execute(begun, []).unwrap();
+    drop(conn);
+    let (texts, _) = ask(home.path(), "search_sessions", r#"{"query":"zebras"}"#);
+    assert!(texts[0].contains("zebras"), "{texts:?}");
+    assert!(texts[1].contains("being made"), "{texts:?}");
+    let (texts, _) = ask(home.path(), "search_sessions", r#"{"query":"zebras"}"#);
+    assert_eq!(texts.len(), 1, "{texts:?}");
+
+    // Nobody waits for the sessions of somebody who has none.
+    std::fs::remove_dir_all(home.path().join("index")).unwrap();
+    std::fs::remove_dir_all(home.path().join(".claude")).unwrap();
+    ask(home.path(), "recent_sessions", "{}");
+    let (texts, _) = ask(home.path(), "recent_sessions", "{}");
+    assert_eq!(texts, ["[]"]);
+}

@@ -454,16 +454,15 @@ fn tool_related(conn: &mut Option<Connection>, args: &Value) -> Value {
     }
     let limit = clamp_arg(args, "limit", 8, 1, 30) as usize;
     let exclude = args.get("exclude_id").and_then(Value::as_str);
-    let Some(conn) = get_conn(conn) else {
-        return text_result("[]".into(), false);
-    };
-    match crate::index::related(conn, id, limit + 1) {
-        Ok(rows) => discovery_rows(&rows, exclude, limit),
-        Err(e) => text_result(
-            format!("related failed: {}", safe_text(&e.to_string())),
-            true,
-        ),
-    }
+    listed(conn, |conn| {
+        match crate::index::related(conn, id, limit + 1) {
+            Ok(rows) => discovery_rows(&rows, exclude, limit),
+            Err(e) => text_result(
+                format!("related failed: {}", safe_text(&e.to_string())),
+                true,
+            ),
+        }
+    })
 }
 
 /// Discovery: the most RECENT sessions across every tool - "who is around" so a
@@ -472,11 +471,16 @@ fn tool_related(conn: &mut Option<Connection>, args: &Value) -> Value {
 /// At most one background freshen runs at a time.
 static FRESHENING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Why the index could not be made or brought up to date the last time.
+static FRESHEN_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 /// Kick a BOUNDED freshness sync (last 15 min) in the background so a
 /// just-started sibling shows on a subsequent `recent_sessions` call, without
 /// ever blocking this one - walking the 46GB-codex tree can take tens of
 /// seconds, which must not be on the request path. At most one runs; skipped
-/// under the test hook.
+/// under the test hook. Without an index, or with one whose first sync is not
+/// over, it reads every session: a bounded one would leave an index that looks
+/// complete and holds the last 15 minutes.
 fn spawn_background_freshen() {
     if std::env::var_os("SESSIONWIKI_TEST_NO_SYNC").is_some() {
         return;
@@ -485,12 +489,16 @@ fn spawn_background_freshen() {
         return; // one is already running
     }
     std::thread::spawn(|| {
-        if let Ok(mut w) = crate::index::open() {
+        let done = crate::index::open().and_then(|mut w| {
             let since = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs() as i64 - 900)
-                .ok();
-            let _ = crate::index::sync_bounded(&mut w, None, since);
+                .ok()
+                .filter(|_| !crate::index::is_incomplete(&w).unwrap_or(false));
+            crate::index::sync_bounded(&mut w, None, since)
+        });
+        if let Ok(mut error) = FRESHEN_ERROR.lock() {
+            *error = done.err().map(|e| safe_text(&format!("{e:#}")));
         }
         // The sync freed its memory in this thread's malloc arena, after the
         // request's own trim had run, and an idle server gets no next request
@@ -518,26 +526,74 @@ fn spawn_index_of_ends() {
     });
 }
 
+/// Why sessions are missing while the first index is not there or not complete.
+/// It is being made: every tool that says this has called
+/// [`spawn_background_freshen`].
+fn still_being_made() -> String {
+    let error = FRESHEN_ERROR.lock().ok().and_then(|e| e.clone());
+    match error {
+        Some(error) => format!(
+            "The index of the AI sessions on this machine could not be made ({error}), so this \
+             says nothing about earlier sessions."
+        ),
+        None => "The index of the AI sessions on this machine is being made for the first time \
+                 right now, which can take some minutes. Until it is there, sessions are missing \
+                 here: this does not mean that there were none. Ask again later."
+            .into(),
+    }
+}
+
+/// `result` with that note as a block of its own, so that the rows stay the
+/// first block and valid JSON.
+fn with_note(mut result: Value, note: String) -> Value {
+    if let Some(content) = result["content"].as_array_mut() {
+        content.push(json!({"type": "text", "text": note}));
+    }
+    result
+}
+
+/// The answer of a tool that lists sessions, with the reason when some or all
+/// of them are missing. An agent takes a bare `[]` for "there were none".
+fn listed(conn: &mut Option<Connection>, list: impl FnOnce(&Connection) -> Value) -> Value {
+    let Some(conn) = get_conn(conn) else {
+        spawn_background_freshen();
+        return with_note(json_result(Vec::new()), still_being_made());
+    };
+    let incomplete = crate::index::is_incomplete(conn).unwrap_or(false);
+    let result = list(conn);
+    if incomplete && result["isError"] != true {
+        spawn_background_freshen();
+        return with_note(result, still_being_made());
+    }
+    result
+}
+
+/// The same for a tool that opens one session.
+fn nothing_to_open() -> Value {
+    spawn_background_freshen();
+    text_result(still_being_made(), true)
+}
+
 fn tool_recent(conn: &mut Option<Connection>, args: &Value) -> Value {
     let limit = clamp_arg(args, "limit", 10, 1, 30) as usize;
     let tool = args.get("tool").and_then(Value::as_str);
     let exclude = args.get("exclude_id").and_then(Value::as_str);
+    // +2 so excluding the caller still yields a full page.
+    let result = listed(conn, |conn| {
+        match crate::index::recent(conn, limit + 2, tool, None, None, false) {
+            Ok(rows) => discovery_rows(&rows, exclude, limit),
+            Err(e) => text_result(
+                format!("recent failed: {}", safe_text(&e.to_string())),
+                true,
+            ),
+        }
+    });
     // Freshness without blocking: return the current index immediately (fast),
     // and freshen in the background so the NEXT "who's around" call catches a
     // sibling that just started. A blocking on-demand sync can't be sub-second on
     // a large corpus (the directory walk, not the parse, dominates).
     spawn_background_freshen();
-    let Some(conn) = get_conn(conn) else {
-        return text_result("[]".into(), false);
-    };
-    // +2 so excluding the caller still yields a full page.
-    match crate::index::recent(conn, limit + 2, tool, None, None, false) {
-        Ok(rows) => discovery_rows(&rows, exclude, limit),
-        Err(e) => text_result(
-            format!("recent failed: {}", safe_text(&e.to_string())),
-            true,
-        ),
-    }
+    result
 }
 
 /// A bounded, agent-consumable window of ONE session as versioned JSON (schema
@@ -555,7 +611,7 @@ fn tool_window(conn: &mut Option<Connection>, args: &Value) -> Value {
     let budget_tokens = clamp_arg(args, "budget_tokens", 1500, 200, 8000) as usize;
     let turn = args.get("turn").and_then(Value::as_i64);
     let Some(conn) = get_conn(conn) else {
-        return text_result("no index yet - run `sessionwiki sync` once".into(), true);
+        return nothing_to_open();
     };
     let matches = match crate::index::resolve(conn, id) {
         Ok(m) => m,
@@ -721,9 +777,20 @@ fn tool_search(conn: &mut Option<Connection>, args: &Value) -> Value {
             )
         }
     };
-    let Some(conn) = get_conn(conn) else {
-        return text_result("[]".into(), false); // no index yet: empty, honest
-    };
+    let result = listed(conn, |conn| {
+        search_rows(conn, args, query, roles.as_deref())
+    });
+    // As in recent_sessions: a just-created sibling shows on a subsequent search.
+    spawn_background_freshen();
+    result
+}
+
+fn search_rows(
+    conn: &Connection,
+    args: &Value,
+    query: &str,
+    roles: Option<&[crate::model::Role]>,
+) -> Value {
     match crate::index::mcp_search_guard(conn, query) {
         Ok(Some(message)) => return text_result(message.into(), true),
         Ok(None) => {}
@@ -737,18 +804,13 @@ fn tool_search(conn: &mut Option<Connection>, args: &Value) -> Value {
     let limit = clamp_arg(args, "limit", 10, 1, 50) as usize;
     let tool = args.get("tool").and_then(Value::as_str);
     let project = args.get("project").and_then(Value::as_str);
-    // Freshness without blocking (same as recent_sessions): serve from the
-    // current index immediately and freshen in the background, so a just-created
-    // sibling session shows on a subsequent search without the request ever
-    // waiting on the store walk.
-    spawn_background_freshen();
     let found = match crate::index::search_bounded(
         conn,
         query,
         limit,
         tool,
         project,
-        roles.as_deref(),
+        roles,
         crate::index::SHORT_TERM_SCAN_ROWS,
     ) {
         Ok(found) => found,
@@ -807,9 +869,10 @@ fn tool_trace(conn: &mut Option<Connection>, args: &Value) -> Value {
     if path.is_empty() {
         return text_result("path is required".into(), true);
     }
-    let Some(conn) = get_conn(conn) else {
-        return text_result("[]".into(), false);
-    };
+    listed(conn, |conn| traced_rows(conn, path))
+}
+
+fn traced_rows(conn: &Connection, path: &str) -> Value {
     let hits = match crate::index::sessions_for_file(conn, path, 20) {
         Ok(h) => h,
         Err(e) => return text_result(format!("trace failed: {}", safe_text(&e.to_string())), true),
@@ -835,7 +898,7 @@ fn tool_brief(conn: &mut Option<Connection>, args: &Value) -> Value {
     }
     let max_chars = clamp_arg(args, "max_chars", 4000, 1, 20000) as usize;
     let Some(conn) = get_conn(conn) else {
-        return text_result("no index yet - run `sessionwiki sync` once".into(), true);
+        return nothing_to_open();
     };
     let matches = match crate::index::resolve(conn, id) {
         Ok(m) => m,

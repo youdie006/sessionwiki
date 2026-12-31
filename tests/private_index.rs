@@ -123,10 +123,77 @@ fn the_first_time_it_says_what_it_makes() {
     let said = String::from_utf8_lossy(&second.stderr).into_owned();
     assert!(!said.contains("stays on this machine"), "{said}");
 
+    // Somebody without a session has nothing copied, and would hear it every time.
+    std::fs::remove_dir_all(home.0.path().join(".claude")).unwrap();
+    std::fs::remove_dir_all(home.data()).unwrap();
+    for _ in 0..2 {
+        let none = home.run("list", &[]);
+        assert!(none.status.success());
+        let said = String::from_utf8_lossy(&none.stderr).into_owned();
+        assert!(!said.contains("stays on this machine"), "{said}");
+    }
+
     // Whoever has switched the archive off is not told how to.
     let home = Home::new();
     let off = home.run("sync", &[("SESSIONWIKI_NO_ARCHIVE", "1")]);
     let said = String::from_utf8_lossy(&off.stderr).into_owned();
     assert!(said.contains("stays on this machine"), "{said}");
     assert!(!said.contains("SESSIONWIKI_NO_ARCHIVE"), "{said}");
+}
+
+/// A hook, a search and the server of an agent can all be the first one.
+#[test]
+fn first_runs_at_the_same_time_all_work() {
+    for round in 0..6 {
+        let home = Home::new();
+        let runs: Vec<Output> = std::thread::scope(|all| {
+            let one = |_| all.spawn(|| home.run("search --json -- zebras", &[]));
+            let runs: Vec<_> = (0..6).map(one).collect();
+            runs.into_iter().map(|run| run.join().unwrap()).collect()
+        });
+        for run in runs {
+            let said = String::from_utf8_lossy(&run.stderr).into_owned();
+            assert!(run.status.success(), "round {round}: {said}");
+            let found = String::from_utf8_lossy(&run.stdout).into_owned();
+            assert!(found.contains("zebras"), "round {round}: {found} {said}");
+        }
+        // An index that is new has nothing a migration could lose.
+        let names: Vec<String> = files(&home.data()).into_iter().map(|(n, _)| n).collect();
+        assert!(!names.iter().any(|n| n.contains(".bak-")), "{names:?}");
+    }
+}
+
+/// The first copy of many sessions takes minutes. Whoever comes meanwhile got
+/// "database is locked" after five seconds.
+#[test]
+fn a_run_waits_for_the_one_that_makes_the_first_index() {
+    let home = Home::new();
+    std::fs::create_dir_all(home.data()).unwrap();
+    let maker = std::fs::File::create(home.data().join("first.lock")).unwrap();
+    maker.lock().unwrap();
+    std::thread::scope(|all| {
+        let run = all.spawn(|| home.run("search --json -- zebras", &[]));
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        assert!(!run.is_finished(), "{:?}", run.join().unwrap());
+        maker.unlock().unwrap();
+        let run = run.join().unwrap();
+        let said = String::from_utf8_lossy(&run.stderr).into_owned();
+        assert!(run.status.success(), "{said}");
+        assert!(said.contains("waiting"), "{said}");
+        assert!(String::from_utf8_lossy(&run.stdout).contains("zebras"));
+    });
+
+    // An index that is complete is not worth a wait.
+    maker.lock().unwrap();
+    std::thread::scope(|all| {
+        let again = all.spawn(|| home.run("search --json -- zebras", &[]));
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !again.is_finished() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        maker.unlock().unwrap();
+        let again = again.join().unwrap();
+        assert!(again.status.success());
+        assert!(!String::from_utf8_lossy(&again.stderr).contains("waiting"));
+    });
 }

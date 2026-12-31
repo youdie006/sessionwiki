@@ -8,7 +8,7 @@ semantic versioning once it reaches 1.0.
 
 ### Changed
 
-- Before the first index is made, two lines on stderr say what is about to
+- Before the first session is read, two lines on stderr say what is about to
   happen: that a searchable copy of the AI sessions on this machine is made,
   where it lies, that it stays on this machine, that it is kept when a tool
   deletes a session, and that `SESSIONWIKI_NO_ARCHIVE=1` turns that off. Until
@@ -24,6 +24,22 @@ semantic versioning once it reaches 1.0.
   and a new data directory has 0700. An index that is there already is closed
   the next time it is opened. A data directory that is there already keeps its
   mode, because `SESSIONWIKI_DATA` can name one with other things in it.
+- Several first runs at the same moment all work. A hook, a search and the MCP
+  server of an agent can each be the first one, and with two at once 12 of 24
+  runs ended with `database is locked` or an error about the backup; with eight
+  at once, 56 of 64. They set up a new index one after the other now, and a new
+  index gets no backup, for there is nothing in it.
+- A run that comes while another one makes the first index says so on stderr
+  and waits for it. Until now it ended with `database is locked` after five
+  seconds, which is what every search did during the minutes that a first index
+  of thousands of sessions takes.
+- The first index can be stopped. It was one transaction for each tool, so what
+  had been read was lost, and the next run began from nothing. A sync keeps what
+  it has read every two seconds now.
+- The MCP tools say when sessions are missing because the index is not there or
+  not complete yet. They answered `[]`, which an agent takes for "there were no
+  sessions". The first call also makes the whole index behind its answer; it
+  made one of the last 15 minutes, which looked complete from then on.
 
 ## [0.35.4] - 2026-12-30
 
