@@ -13,7 +13,7 @@ use tiny_http::{Header, Response, Server};
 pub fn serve(port: u16, no_open: bool, sync: bool) -> Result<()> {
     let mut conn = index::open()?;
     if sync {
-        index::sync(&mut conn, None)?;
+        index::freshen(&mut conn, None)?;
     }
     let addr = format!("127.0.0.1:{port}");
     let server = Server::http(&addr).map_err(|e| anyhow::anyhow!("bind {addr}: {e}"))?;

@@ -207,6 +207,14 @@ fn without_an_index_it_says_so_and_makes_all_of_it() {
         assert!(texts[0].contains("being made"), "{tool}: {texts:?}");
     }
 
+    // Another process has made the file, and nothing in it yet.
+    std::fs::remove_dir_all(home.path().join("index")).unwrap();
+    std::fs::create_dir(home.path().join("index")).unwrap();
+    std::fs::write(home.path().join("index/index.db"), "").unwrap();
+    let (texts, error) = ask(home.path(), "search_sessions", r#"{"query":"zebras"}"#);
+    assert!(!error && texts[0] == "[]", "{texts:?}");
+    assert!(texts[1].contains("being made"), "{texts:?}");
+
     // Whoever stopped the first run halfway has an index that is not all there.
     let index = home.path().join("index/index.db");
     let conn = rusqlite::Connection::open(index).unwrap();
@@ -218,6 +226,20 @@ fn without_an_index_it_says_so_and_makes_all_of_it() {
     assert!(texts[1].contains("being made"), "{texts:?}");
     let (texts, _) = ask(home.path(), "search_sessions", r#"{"query":"zebras"}"#);
     assert_eq!(texts.len(), 1, "{texts:?}");
+
+    // So has whoever asked for the sessions of one tool first.
+    std::fs::remove_dir_all(home.path().join("index")).unwrap();
+    let list = Command::new(env!("CARGO_BIN_EXE_sessionwiki"))
+        .args(["list", "--tool", "claude-code"])
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env("HOME", home.path())
+        .env("SESSIONWIKI_DATA", home.path().join("index"))
+        .output()
+        .unwrap();
+    assert!(list.status.success());
+    let (texts, _) = ask(home.path(), "recent_sessions", "{}");
+    assert!(texts[0].contains("zebras"), "{texts:?}");
+    assert!(texts[1].contains("being made"), "{texts:?}");
 
     // Nobody waits for the sessions of somebody who has none.
     std::fs::remove_dir_all(home.path().join("index")).unwrap();

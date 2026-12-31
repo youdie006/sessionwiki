@@ -781,18 +781,35 @@ fn needs_setup(conn: &Connection) -> bool {
     !ready().unwrap_or(false)
 }
 
-/// Waits until no other process holds the lock of this name beside the index,
-/// after calling `wait` if one does. It is over when the file is dropped. On a
-/// file system without locks everybody goes at once, as all did before.
-fn my_turn(name: &str, wait: impl FnOnce()) -> Option<std::fs::File> {
-    let path = db_path().ok()?.with_file_name(name);
-    create_private(&path).ok()?;
-    let file = std::fs::File::options().write(true).open(path).ok()?;
-    if let Err(std::fs::TryLockError::WouldBlock) = file.try_lock() {
-        wait();
-        file.lock().ok()?;
+/// The lock of this name beside the index, or `None` when another process still
+/// holds it after `patience`. `wait` is called once if there is something to wait
+/// for. It is given back when the file in it is dropped. On a file system without
+/// locks everybody goes at once, as all did before.
+fn my_turn(name: &str, patience: Duration, wait: impl FnOnce()) -> Option<Option<std::fs::File>> {
+    let lock = || -> Result<std::fs::File> {
+        let path = db_path()?.with_file_name(name);
+        create_private(&path)?;
+        Ok(std::fs::File::options().write(true).open(path)?)
+    };
+    let Ok(file) = lock() else {
+        return Some(None);
+    };
+    let began = Instant::now();
+    let mut wait = Some(wait);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Some(Some(file)),
+            Err(std::fs::TryLockError::Error(_)) => return Some(None),
+            Err(std::fs::TryLockError::WouldBlock) => {}
+        }
+        if began.elapsed() >= patience {
+            return None;
+        }
+        if let Some(wait) = wait.take() {
+            wait();
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
-    Some(file)
 }
 
 /// Whether there is anything a migration could lose.
@@ -812,7 +829,7 @@ pub fn open() -> Result<Connection> {
     // Two first runs at the same moment (a hook and a search, say) got in each
     // other's way in about half of the cases: SQLite waits for nobody while it
     // changes the journal mode, and both made and removed the same backup.
-    let turn = needs_setup(&conn).then(|| my_turn("setup.lock", || ()));
+    let turn = needs_setup(&conn).then(|| my_turn("setup.lock", Duration::MAX, || ()));
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     create_meta_schema(&conn)?;
@@ -1578,9 +1595,32 @@ fn report_indexed(tool: &str, total: usize, failed: usize) {
     }
 }
 
+/// Brings the index up to date, after any other process that does the same.
 pub fn sync(conn: &mut Connection, only_tool: Option<&str>) -> Result<()> {
     sync_bounded(conn, only_tool, None)
 }
+
+/// Like [`sync`], for a command that only wants to look something up: while
+/// another process takes long over it, the index is used as it is.
+pub fn freshen(conn: &mut Connection, only_tool: Option<&str>) -> Result<()> {
+    if is_incomplete(conn)? {
+        return sync(conn, only_tool);
+    }
+    let Some(turn) = my_turn(SYNC_LOCK, FRESHEN_WAITS, || ()) else {
+        eprintln!(
+            "Another sessionwiki is updating the index; this is what stands in it until then."
+        );
+        return Ok(());
+    };
+    sync_in_turn(conn, only_tool, None)?;
+    drop(turn);
+    Ok(())
+}
+
+/// One process at a time syncs. Two would read the same sessions, and SQLite
+/// gives up on a writer that has to wait for the other for five seconds.
+const SYNC_LOCK: &str = "sync.lock";
+const FRESHEN_WAITS: Duration = Duration::from_secs(5);
 
 /// Like [`sync`], but when `since` is set, only files/sessions modified at or
 /// after that epoch-second are (re)parsed - a bounded FRESHNESS top-up for the
@@ -1593,17 +1633,21 @@ pub fn sync_bounded(
     only_tool: Option<&str>,
     since: Option<i64>,
 ) -> Result<()> {
+    let first = is_incomplete(conn)?;
+    let turn = my_turn(SYNC_LOCK, Duration::MAX, || {
+        let what = if first { "making" } else { "updating" };
+        eprintln!("Another sessionwiki is {what} the index; waiting for it.");
+    });
+    sync_in_turn(conn, only_tool, since)?;
+    drop(turn);
+    Ok(())
+}
+
+fn sync_in_turn(conn: &mut Connection, only_tool: Option<&str>, since: Option<i64>) -> Result<()> {
     let adapters: Vec<Box<dyn Adapter>> = match only_tool {
         Some(t) => adapters::named(t),
         None => adapters::all(),
     };
-    // One process at a time makes the first index. The others would read the
-    // same sessions once more, and give up after five seconds without the lock.
-    let turn = is_incomplete(conn)?.then(|| {
-        my_turn("first.lock", || {
-            eprintln!("Another sessionwiki is making the index; waiting for it.")
-        })
-    });
     let incomplete = is_incomplete(conn)?;
     if incomplete {
         mark_first_sync(conn, "begun")?;
@@ -1619,7 +1663,6 @@ pub fn sync_bounded(
     if incomplete && only_tool.is_none() && since.is_none() {
         mark_first_sync(conn, "done")?;
     }
-    drop(turn);
     Ok(())
 }
 

@@ -163,37 +163,41 @@ fn first_runs_at_the_same_time_all_work() {
     }
 }
 
-/// The first copy of many sessions takes minutes. Whoever comes meanwhile got
-/// "database is locked" after five seconds.
+/// A first copy of many sessions takes minutes, and so does reading them all
+/// again. Whoever came meanwhile got "database is locked" after five seconds.
 #[test]
-fn a_run_waits_for_the_one_that_makes_the_first_index() {
+fn one_syncs_at_a_time() {
     let home = Home::new();
     std::fs::create_dir_all(home.data()).unwrap();
-    let maker = std::fs::File::create(home.data().join("first.lock")).unwrap();
-    maker.lock().unwrap();
-    std::thread::scope(|all| {
-        let run = all.spawn(|| home.run("search --json -- zebras", &[]));
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        assert!(!run.is_finished(), "{:?}", run.join().unwrap());
-        maker.unlock().unwrap();
-        let run = run.join().unwrap();
-        let said = String::from_utf8_lossy(&run.stderr).into_owned();
-        assert!(run.status.success(), "{said}");
-        assert!(said.contains("waiting"), "{said}");
-        assert!(String::from_utf8_lossy(&run.stdout).contains("zebras"));
-    });
+    let other = std::fs::File::create(home.data().join("sync.lock")).unwrap();
+    // Runs it while another one is at it, which ends after so many seconds.
+    let beside = |args: &str, seconds: u64| {
+        other.lock().unwrap();
+        std::thread::scope(|all| {
+            let run = all.spawn(|| home.run(args, &[]));
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+            while !run.is_finished() && std::time::Instant::now() < end {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let waited = !run.is_finished();
+            other.unlock().unwrap();
+            let run = run.join().unwrap();
+            let said = String::from_utf8_lossy(&run.stderr).into_owned();
+            assert!(run.status.success(), "{args}: {said}");
+            let found = String::from_utf8_lossy(&run.stdout).contains("zebras");
+            (waited, found, said)
+        })
+    };
 
-    // An index that is complete is not worth a wait.
-    maker.lock().unwrap();
-    std::thread::scope(|all| {
-        let again = all.spawn(|| home.run("search --json -- zebras", &[]));
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !again.is_finished() && std::time::Instant::now() < end {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        maker.unlock().unwrap();
-        let again = again.join().unwrap();
-        assert!(again.status.success());
-        assert!(!String::from_utf8_lossy(&again.stderr).contains("waiting"));
-    });
+    // Without an index there is nothing to find yet.
+    let (waited, found, said) = beside("search --json -- zebras", 2);
+    assert!(waited && found && said.contains("making"), "{said}");
+    // Later it is good for an answer as it is.
+    let (waited, found, said) = beside("search --json -- zebras", 20);
+    assert!(!waited && found && said.contains("updating"), "{said}");
+    // Whoever asks for a sync gets one, and nobody hears of a short one.
+    let (waited, _, said) = beside("sync", 7);
+    assert!(waited && said.contains("waiting"), "{said}");
+    let (_, found, said) = beside("search --json -- zebras", 1);
+    assert!(found && !said.contains("Another"), "{said}");
 }
