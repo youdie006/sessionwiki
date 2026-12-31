@@ -1054,6 +1054,35 @@ fn a_filter_finds_a_short_term_behind_fifty_thousand_others() {
     let hits = index::search(&conn, "é", 10, Some("other"), None).unwrap();
     assert_eq!(found_ids(&hits), ["user", "tool"]);
     assert_eq!(hits[0].snippet, "caf\u{2}é\u{3} 2");
+    // Nor does one session hide the others without a filter. A caller that reads a part only gets
+    // what that has, however many it asks for, and is told.
+    let hits = index::search(&conn, "é", 10, None, None).unwrap();
+    assert_eq!(found_ids(&hits), ["busy", "user", "tool"]);
+    for (rows, limit, ids, newest_only) in [
+        (1, 1, vec!["busy"], None),
+        (1, 10, vec!["busy"], Some(1)),
+        // The other message of `user` is read before the one with the term.
+        (2, 10, vec!["busy"], Some(2)),
+        (3, 10, vec!["busy", "user"], Some(3)),
+        (3, 2, vec!["busy", "user"], None),
+        (4, 10, vec!["busy", "user", "tool"], None),
+    ] {
+        let found = index::search_bounded(&conn, "é", limit, None, None, None, rows).unwrap();
+        assert_eq!(found_ids(&found.hits), ids, "{rows} {limit}");
+        assert_eq!(found.newest_only, newest_only, "{rows} {limit}");
+    }
+}
+
+/// A filter that leaves more messages than the caller reads still has the index asked.
+#[test]
+fn a_filter_does_not_keep_a_bounded_search_from_the_index() {
+    let _guard = LOCK.lock().unwrap();
+    let (conn, _) = fresh_index();
+    seed_message(&conn, "oldest", "계정 전환");
+    seed_many(&conn, "newest", 60, "다른 말");
+    let found = index::search_bounded(&conn, "계정", 10, Some("codex"), None, None, 50).unwrap();
+    assert_eq!(found_ids(&found.hits), ["oldest"]);
+    assert_eq!(found.newest_only, None);
 }
 
 /// The same for words, of which the best ranked messages are looked at. A session that the

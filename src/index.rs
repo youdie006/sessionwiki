@@ -2316,11 +2316,11 @@ pub fn search(
     search_with_roles(conn, query, limit, tool, project, None)
 }
 
-/// How many of the newest messages [`search_bounded`] reads for a query made
-/// only of terms that the trigram index cannot look up, as single characters.
-/// On a 5.1M-message index
-/// these are about 60 MB of text, searched in 0.1-0.2 s with the pages cached,
-/// against 2-3 s and, from a cold cache, 79 s for every message.
+/// How many messages, the newest first, [`search_bounded`] reads for a query
+/// made only of short terms that the index does not help with. On a
+/// 5.1M-message index these are about 60 MB of text, searched in 0.1-0.3 s with
+/// the pages cached, against 3-5 s and, from a cold cache, 79 s for every
+/// message.
 pub const SHORT_TERM_SCAN_ROWS: usize = 200_000;
 
 /// What [`search_bounded`] found, and how much of the index it read.
@@ -2328,9 +2328,10 @@ pub struct BoundedSearch {
     pub hits: Vec<Hit>,
     /// How many terms the query had. They are ANDed within one message.
     pub terms: usize,
-    /// Set when the trigram index could not look up any term and the search
-    /// stopped at this many of the newest messages, with older ones unread and
-    /// fewer hits than were asked for.
+    /// Set when the index did not help with any term and the search stopped
+    /// after this many messages, with older ones unread and fewer hits than were
+    /// asked for. Only messages that the filter by tool and project lets through
+    /// count, and those of a session no longer once it has a hit.
     pub newest_only: Option<usize>,
     /// Set with `newest_only` if the same search would cover every message
     /// after [`index_message_ends`].
@@ -2345,9 +2346,9 @@ pub fn index_message_ends(conn: &Connection) -> Result<bool> {
     crate::short_terms::index_ends(conn)
 }
 
-/// [`search_with_roles`] for a caller that cannot wait on a full scan: a query
-/// made only of terms that the trigram index cannot look up reads only the
-/// newest `short_scan_rows` messages.
+/// [`search_with_roles`] for a caller that cannot wait until every message is
+/// read: for a query made only of short terms that the index does not help with,
+/// at most `short_scan_rows` are, the newest first.
 pub fn search_bounded(
     conn: &Connection,
     query: &str,
@@ -2404,9 +2405,41 @@ fn search_filtered(
     let tokenizer = tokenizer_spec(conn)?;
     let trigram = is_trigram_tokenizer(&tokenizer);
     if trigram && terms.iter().all(|term| term.text.chars().count() < 3) {
-        // With options the index can spell the terms in another way.
-        let common = (tokenizer == DEFAULT_FTS_TOKENIZER).then_some(COMMON_TERM);
-        return search_short_terms(conn, &terms, limit, filters, short_scan_rows, common);
+        // Most of what is searched for is in some of the newest sessions.
+        let newest = short_scan_rows.map_or(NEWEST_ROWS, |rows| rows.min(NEWEST_ROWS));
+        let hits = search_like_terms(conn, &terms, limit, filters, Some(newest))?;
+        if hits.len() >= limit {
+            return Ok(found(hits, None));
+        }
+        let mut index_would_help = false;
+        // With options the index can spell the terms in another way. And a few messages are
+        // read sooner than it is asked.
+        if tokenizer == DEFAULT_FTS_TOKENIZER && !filters.leave_at_most(conn, newest)? {
+            let texts = || terms.iter().map(|term| term.text.as_str());
+            let mut look_up = crate::short_terms::look_up(conn, texts(), COMMON_TERM)?;
+            if matches!(look_up, LookUp::NeedsEnds) {
+                // To read every message for the index takes as long as to search them.
+                if short_scan_rows.is_none() && index_message_ends(conn)? {
+                    look_up = crate::short_terms::look_up(conn, texts(), COMMON_TERM)?;
+                } else {
+                    index_would_help = short_scan_rows.is_some();
+                }
+            }
+            if let LookUp::Found {
+                messages,
+                with_tiny,
+            } = look_up
+            {
+                let hits = search_messages(conn, messages, with_tiny, &terms, limit, filters)?;
+                return Ok(found(hits, None));
+            }
+        }
+        let (hits, all_read) = newest_by_session(conn, &terms, limit, filters, short_scan_rows)?;
+        let newest_only = short_scan_rows.filter(|_| !all_read);
+        return Ok(BoundedSearch {
+            index_would_help: index_would_help && newest_only.is_some(),
+            ..found(hits, newest_only)
+        });
     }
     let fts_terms: Vec<SearchTerm> = if trigram {
         terms
@@ -2429,81 +2462,6 @@ fn search_filtered(
     }
     let hits = search_fts_terms(conn, &terms, &fts_terms, trigram, limit, filters)?;
     Ok(found(hits, None))
-}
-
-/// [`search_filtered`] for terms that are all too short for a `MATCH`. The index is asked where
-/// they are unless `common_in` is `None`, and gives up on one in more messages than that.
-fn search_short_terms(
-    conn: &Connection,
-    terms: &[SearchTerm],
-    limit: usize,
-    filters: SearchFilters<'_>,
-    short_scan_rows: Option<usize>,
-    common_in: Option<usize>,
-) -> Result<BoundedSearch> {
-    let found = |hits: Vec<Hit>, newest_only: Option<usize>| BoundedSearch {
-        hits,
-        terms: terms.len(),
-        newest_only,
-        index_would_help: false,
-    };
-    // Most of what is searched for is in some of the newest sessions.
-    let newest = short_scan_rows.map_or(NEWEST_ROWS, |rows| rows.min(NEWEST_ROWS));
-    let hits = search_like_terms(conn, terms, limit, filters, Some(newest))?;
-    if hits.len() >= limit {
-        return Ok(found(hits, None));
-    }
-    let left = if filters.by_session() {
-        filters.messages(conn)?
-    } else {
-        usize::MAX
-    };
-    let (mut common, mut index_would_help) = (false, false);
-    // A few messages are read sooner than the index is asked.
-    if let Some(most) = common_in.filter(|_| left > NEWEST_ROWS) {
-        let texts = || terms.iter().map(|term| term.text.as_str());
-        let mut look_up = crate::short_terms::look_up(conn, texts(), most)?;
-        if matches!(look_up, LookUp::NeedsEnds) {
-            // To read every message for the index takes as long as to search them.
-            if short_scan_rows.is_none() && index_message_ends(conn)? {
-                look_up = crate::short_terms::look_up(conn, texts(), most)?;
-            } else {
-                index_would_help = short_scan_rows.is_some();
-            }
-        }
-        common = matches!(look_up, LookUp::Common);
-        if let LookUp::Found {
-            messages,
-            with_tiny,
-        } = look_up
-        {
-            let hits = search_messages(conn, messages, with_tiny, terms, limit, filters)?;
-            return Ok(found(hits, None));
-        }
-    }
-    let most = short_scan_rows.unwrap_or(SHORT_TERM_SCAN_ROWS);
-    if common || left <= most {
-        if let Some(hits) = newest_by_session(conn, terms, limit, filters, most)? {
-            return Ok(found(hits, None));
-        }
-    }
-    let hits = search_like_terms(conn, terms, limit, filters, short_scan_rows)?;
-    // Say it was bounded only when older messages were in fact left unread, and could
-    // have added something.
-    let newest_only = match short_scan_rows {
-        Some(rows) if hits.len() < limit => conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM messages ORDER BY id DESC LIMIT 1 OFFSET ?1)",
-                [rows as i64],
-                |r| r.get::<_, bool>(0),
-            )?
-            .then_some(rows),
-        _ => None,
-    };
-    Ok(BoundedSearch {
-        index_would_help: index_would_help && newest_only.is_some(),
-        ..found(hits, newest_only)
-    })
 }
 
 #[derive(Clone, Copy)]
@@ -2533,14 +2491,18 @@ impl SearchFilters<'_> {
         }
     }
 
-    /// How many messages the sessions have that they let through.
-    fn messages(&self, conn: &Connection) -> Result<usize> {
+    /// Whether they let sessions through by tool or project that have at most so many messages
+    /// together.
+    fn leave_at_most(&self, conn: &Connection, messages: usize) -> Result<bool> {
+        if !self.by_session() {
+            return Ok(false);
+        }
         let mut sql = String::from("SELECT COALESCE(sum(f.msg_count), 0) FROM files f WHERE 1=1");
         let mut args = Vec::new();
         self.add_by_session(&mut sql, &mut args);
         let args = rusqlite::params_from_iter(args.iter().map(|arg| arg.as_ref()));
-        let messages: i64 = conn.query_row(&sql, args, |r| r.get(0))?;
-        Ok(usize::try_from(messages).unwrap_or(0))
+        let left: i64 = conn.query_row(&sql, args, |r| r.get(0))?;
+        Ok(left <= messages as i64)
     }
 }
 
@@ -2575,6 +2537,15 @@ fn search_fts_terms(
     Ok(hits)
 }
 
+/// Which messages are ranked.
+enum Among<'a> {
+    /// The best of all matches. The filters by session come after.
+    All,
+    /// Those of the sessions that the filters let through without the ones named, and how many
+    /// of the best of them are looked at if not all.
+    Left(&'a [&'a str], Option<usize>),
+}
+
 struct RankedQuery<'a> {
     fts_query: String,
     short_terms: Vec<&'a SearchTerm>,
@@ -2587,29 +2558,33 @@ impl RankedQuery<'_> {
     /// The best hit of each session.
     ///
     /// Only the best `most` matches reach grouping. That is all it takes mostly, but those of a
-    /// common word can all be in sessions that the filters leave out. Then the same is done with
-    /// only the messages of the others. It is done at once if these are few, but to list them
-    /// takes longer than the search if they are most of the index.
+    /// common word can all be in sessions that the filters leave out, or in a few sessions. Then
+    /// it is done again with the messages of the other sessions only, and if that is not enough
+    /// either, without the cap. It is not done at once, as to list these messages takes longer
+    /// than the search if they are most of the index.
     ///
     /// Without a filter by session a very common query can omit sessions whose matches rank
     /// below that cap; narrowing the terms or a filter surfaces the long tail.
     fn search(&self, conn: &Connection, limit: usize) -> Result<Vec<Hit>> {
-        let by_session = self.filters.by_session();
-        let mut hits = Vec::new();
-        if !by_session || self.filters.messages(conn)? > NEWEST_ROWS {
-            hits = self.best(conn, limit, None)?;
-            if hits.len() >= limit || !by_session || !self.is_common(conn)? {
-                return Ok(hits);
-            }
+        // One state of the index for all of it.
+        let _reading = match conn.is_autocommit() {
+            true => Some(conn.unchecked_transaction()?),
+            false => None,
+        };
+        if self.filters.leave_at_most(conn, NEWEST_ROWS)? {
+            return self.best(conn, limit, &Among::Left(&[], None));
         }
-        // One session can have that many matches as well. All that is left ranks below what was
-        // found, so it goes after it.
-        while hits.len() < limit {
-            let found: Vec<&str> = hits.iter().map(|hit| hit.row.session_id.as_str()).collect();
-            let more = self.best(conn, limit - hits.len(), Some(&found))?;
-            if more.is_empty() {
+        let mut hits = self.best(conn, limit, &Among::All)?;
+        if !self.filters.by_session() || !self.is_common(conn)? {
+            return Ok(hits);
+        }
+        for most in [Some(self.most), None] {
+            if hits.len() >= limit {
                 break;
             }
+            // What is left ranks below what was found, so it goes after it.
+            let found: Vec<&str> = hits.iter().map(|hit| hit.row.session_id.as_str()).collect();
+            let more = self.best(conn, limit - hits.len(), &Among::Left(&found, most))?;
             hits.extend(more);
         }
         Ok(hits)
@@ -2621,9 +2596,7 @@ impl RankedQuery<'_> {
         Ok(nth.exists(params![self.fts_query, self.most as i64])?)
     }
 
-    /// The best hits among the best matches of all, or of the sessions that the filters let
-    /// through without those in `except`.
-    fn best(&self, conn: &Connection, limit: usize, except: Option<&[&str]>) -> Result<Vec<Hit>> {
+    fn best(&self, conn: &Connection, limit: usize, among: &Among<'_>) -> Result<Vec<Hit>> {
         let filters = self.filters;
         // snippet() and rank only work in a plain FTS5 query context, not under joins or GROUP BY,
         // so match in a subquery and attach metadata outside.
@@ -2635,13 +2608,15 @@ impl RankedQuery<'_> {
         );
         // `rank` is sorted by before a condition is looked at, `bm25` after it, and what else is
         // selected is made for each match then.
-        sql.push_str(match except {
-            None => "snippet(msgs, 0, char(2), char(3), char(8230), 18) AS snip, rank AS score",
-            Some(_) => "NULL AS snip, bm25(msgs) AS score",
+        sql.push_str(match among {
+            Among::All => {
+                "snippet(msgs, 0, char(2), char(3), char(8230), 18) AS snip, rank AS score"
+            }
+            Among::Left(..) => "NULL AS snip, bm25(msgs) AS score",
         });
         sql.push_str(" FROM msgs WHERE msgs MATCH ?");
         let mut args: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(self.fts_query.clone())];
-        if let Some(except) = except {
+        if let Among::Left(except, _) = among {
             sql.push_str(
                 " AND +rowid IN (SELECT its.id FROM files f
                                  CROSS JOIN messages its ON its.session_id = f.session_id
@@ -2654,7 +2629,7 @@ impl RankedQuery<'_> {
         if let Some(roles) = filters.roles {
             sql.push_str(
                 " AND EXISTS (SELECT 1 FROM messages role_message
-                          WHERE role_message.id = msgs.rowid AND role_message.role IN (",
+                              WHERE role_message.id = msgs.rowid AND role_message.role IN (",
             );
             for (index, role) in roles.iter().enumerate() {
                 if index > 0 {
@@ -2671,19 +2646,23 @@ impl RankedQuery<'_> {
         for term in &self.short_terms {
             sql.push_str(
                 " AND EXISTS (SELECT 1 FROM messages short_message
-                          WHERE short_message.id = msgs.rowid
-                            AND short_message.text LIKE ? ESCAPE '\\')",
+                              WHERE short_message.id = msgs.rowid
+                                AND short_message.text LIKE ? ESCAPE '\\')",
             );
             args.push(Box::new(format!("%{}%", escape_like(&term.text))));
         }
-        let order = if except.is_none() { "rank" } else { "score" };
-        sql.push_str(&format!(
-            " ORDER BY {order} LIMIT {}) x
+        // Without a limit it would not be a query of its own, which bm25() needs.
+        sql.push_str(&match among {
+            Among::All => format!(" ORDER BY rank LIMIT {}", self.most),
+            Among::Left(_, Some(most)) => format!(" ORDER BY score LIMIT {most}"),
+            Among::Left(_, None) => " LIMIT -1".to_string(),
+        });
+        sql.push_str(
+            ") x
              JOIN messages m ON m.id = x.mid
              JOIN files f ON f.session_id = m.session_id
              WHERE 1=1",
-            self.most
-        ));
+        );
         filters.add_by_session(&mut sql, &mut args);
         sql.push_str(&format!(
             " GROUP BY f.session_id ORDER BY best LIMIT {limit}"
@@ -2717,13 +2696,14 @@ impl RankedQuery<'_> {
             },
         )?;
         let mut hits = rows.collect::<rusqlite::Result<Vec<(i64, Hit)>>>()?;
-        if except.is_some() {
+        if matches!(among, Among::Left(..)) && !hits.is_empty() {
             self.add_snippets(conn, &mut hits)?;
         }
         Ok(hits.into_iter().map(|(_, hit)| hit).collect())
     }
 
-    /// In one go: to find one of the messages of a common word again takes as long as all.
+    /// In one go: on a large index it took 6 ms for each message with a common word to find it
+    /// again, and 50 ms for all of them.
     fn add_snippets(&self, conn: &Connection, hits: &mut [(i64, Hit)]) -> Result<()> {
         let messages: Vec<i64> = hits.iter().map(|(message, _)| *message).collect();
         let mut snippets = conn.prepare(
@@ -2783,12 +2763,95 @@ fn search_messages(
     Ok(hits)
 }
 
-/// How many of the newest messages are read before the index is asked for short terms.
+/// How many of the newest messages are read before the index is asked for short terms. And if a
+/// filter by session leaves no more than this, only its messages are looked at from the start.
 const NEWEST_ROWS: usize = 20_000;
 
-/// A term in more messages than this is not looked up. Reading the messages from the newest
-/// one on finds enough of it as soon.
+/// A term in more messages than this is not looked up. Reading the messages of each session from
+/// the newest one on finds enough of it as soon.
 const COMMON_TERM: usize = 500_000;
+
+/// The newest hit of each session that the filters let through, the newest first, from the
+/// messages themselves. It is for what the index is of no use for: a common term is in one of the
+/// newest messages of most sessions, and the messages of a few sessions are soon read.
+///
+/// It stops after `most` messages. Whether that was not necessary comes with the hits.
+fn newest_by_session(
+    conn: &Connection,
+    terms: &[SearchTerm],
+    limit: usize,
+    filters: SearchFilters<'_>,
+    most: Option<usize>,
+) -> Result<(Vec<Hit>, bool)> {
+    let mut sql = String::from(
+        "SELECT (SELECT max(m.id) FROM messages m WHERE m.session_id = f.session_id) AS newest,
+                f.session_id
+         FROM files f WHERE 1=1",
+    );
+    let mut args = Vec::new();
+    filters.add_by_session(&mut sql, &mut args);
+    sql.push_str(" GROUP BY f.session_id HAVING newest IS NOT NULL");
+    // The newest message left of each session.
+    let mut left = conn
+        .prepare(&sql)?
+        .query_map(
+            rusqlite::params_from_iter(args.iter().map(|arg| arg.as_ref())),
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?
+        .collect::<rusqlite::Result<std::collections::BinaryHeap<(i64, String)>>>()?;
+
+    let roles = match filters.roles {
+        Some(roles) => format!("role IN ({})", vec!["?"; roles.len()].join(", ")),
+        None => "1".to_string(),
+    };
+    let has_terms = vec!["text LIKE ? ESCAPE '\\'"; terms.len()].join(" AND ");
+    let mut messages = conn.prepare(&format!(
+        "SELECT id, CASE WHEN {roles} THEN {has_terms} ELSE 0 END
+         FROM messages WHERE session_id = ? AND id <= ? ORDER BY id DESC"
+    ))?;
+    let of_each: Vec<String> = filters
+        .roles
+        .unwrap_or_default()
+        .iter()
+        .map(|role| role.label().to_string())
+        .chain(
+            terms
+                .iter()
+                .map(|term| format!("%{}%", escape_like(&term.text))),
+        )
+        .collect();
+
+    let (mut hits, mut read) = (Vec::new(), 0);
+    let all_read = 'sessions: loop {
+        if hits.len() >= limit {
+            break true;
+        }
+        let Some((id, session_id)) = left.pop() else {
+            break true;
+        };
+        let next = left.peek().map(|(id, _)| *id);
+        let args = of_each.iter().map(|arg| arg as &dyn rusqlite::ToSql);
+        let args: Vec<_> = args.chain([&session_id as _, &id as _]).collect();
+        let mut rows = messages.query(args.as_slice())?;
+        while let Some(row) = rows.next()? {
+            let id: i64 = row.get(0)?;
+            if next.is_some_and(|next| id < next) {
+                left.push((id, session_id));
+                continue 'sessions;
+            }
+            if most == Some(read) {
+                break 'sessions false;
+            }
+            read += 1;
+            if row.get(1)? {
+                hits.extend(newest_hits(conn, &[id], terms, 1, filters)?.0);
+                continue 'sessions;
+            }
+        }
+    };
+    crate::account_link::annotate(hits.iter_mut().map(|hit| &mut hit.row));
+    Ok((hits, all_read))
+}
 
 fn has_terms_sql(terms: &[SearchTerm]) -> String {
     let each = " AND text LIKE ? ESCAPE '\\'".repeat(terms.len());
@@ -2826,148 +2889,34 @@ fn newest_hits_after(
     filters: SearchFilters<'_>,
     one_by_one: usize,
 ) -> Result<(Vec<Hit>, Option<i64>)> {
-    let mut look = Look::new(conn, terms, filters)?;
-    let mut done = std::collections::HashSet::new();
-    let (mut hits, mut oldest) = (Vec::new(), None);
-    let mut rest = messages;
-    while let Some((id, older)) = rest.split_last() {
-        if hits.len() >= limit {
-            break;
-        }
-        if messages.len() - rest.len() == one_by_one {
-            let mut sessions = look.sessions(conn)?;
-            // Each session is a step at least.
-            if sessions.len() < rest.len() {
-                sessions.retain(|session_id| !done.contains(session_id));
-                let mut left = BySession::new(conn, sessions, Some(rest))?;
-                while hits.len() < limit {
-                    let Some((id, looked)) = left.next(&mut look)? else {
-                        break;
-                    };
-                    if let Looked::Hit(found) = looked {
-                        hits.push(*found);
-                        oldest = Some(id);
-                    }
-                }
-                break;
-            }
-        }
-        rest = older;
-        let Some((session_id, role)) = look.of(*id)? else {
-            continue;
-        };
-        if done.contains(&session_id) {
-            continue;
-        }
-        match look.at(*id, &session_id, role)? {
-            Looked::OtherMessage => continue,
-            // One that the filters leave out is not looked at again either.
-            Looked::OtherSession => {}
-            Looked::Hit(found) => {
-                hits.push(*found);
-                oldest = Some(*id);
-            }
-        }
-        done.insert(session_id);
-    }
-    Ok((hits, oldest))
-}
-
-/// The newest hit of each session that the filters let through, the newest first, from the
-/// messages themselves. `None` if that takes more than `most` of them.
-///
-/// It is for what the index is of no use for. A common term is in one of the newest messages of
-/// most sessions, and the messages of a few sessions are soon read.
-fn newest_by_session(
-    conn: &Connection,
-    terms: &[SearchTerm],
-    limit: usize,
-    filters: SearchFilters<'_>,
-    most: usize,
-) -> Result<Option<Vec<Hit>>> {
-    let mut look = Look::new(conn, terms, filters)?;
-    let mut left = BySession::new(conn, look.sessions(conn)?, None)?;
-    let mut hits = Vec::new();
-    let mut read = 0;
-    while hits.len() < limit && !left.newest.is_empty() {
-        if read == most {
-            return Ok(None);
-        }
-        read += 1;
-        if let Some((_, Looked::Hit(found))) = left.next(&mut look)? {
-            hits.push(*found);
-        }
-    }
-    crate::account_link::annotate(hits.iter_mut().map(|hit| &mut hit.row));
-    Ok(Some(hits))
-}
-
-/// What a session has to be for the filters.
-const WANTED: &str = "(?1 IS NULL OR tool = ?1) AND (?2 IS NULL OR project LIKE ?2 ESCAPE '\\')";
-
-/// Looks whether a message is a hit.
-struct Look<'c, 'a> {
-    of: rusqlite::CachedStatement<'c>,
-    text_of: rusqlite::CachedStatement<'c>,
-    session: rusqlite::CachedStatement<'c>,
-    terms: &'a [SearchTerm],
-    filters: SearchFilters<'a>,
-    project: Option<String>,
-}
-
-impl<'c, 'a> Look<'c, 'a> {
-    fn new(
-        conn: &'c Connection,
-        terms: &'a [SearchTerm],
-        filters: SearchFilters<'a>,
-    ) -> Result<Self> {
-        Ok(Look {
-            of: conn.prepare_cached("SELECT session_id, role FROM messages WHERE id = ?1")?,
-            text_of: conn.prepare_cached(&has_terms_sql(terms))?,
-            session: conn.prepare_cached(&format!(
-                "SELECT session_id, tool, path, project, title, started, msg_count, kind,
-                        (archived_at IS NOT NULL)
-                 FROM files WHERE session_id = ?3 AND {WANTED} LIMIT 1"
-            ))?,
-            terms,
-            filters,
-            project: filters
-                .project
-                .map(|p| format!("%{}%", escape_like(&crate::util::nfc(p)))),
-        })
-    }
-
-    /// The sessions that the filters let through.
-    fn sessions(&self, conn: &Connection) -> Result<Vec<String>> {
-        let mut sessions = conn.prepare_cached(&format!(
-            "SELECT DISTINCT session_id FROM files WHERE {WANTED}"
-        ))?;
-        let sessions = sessions
-            .query_map(params![self.filters.tool, self.project], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(sessions)
-    }
-
-    /// The session and the role of a message.
-    fn of(&mut self, id: i64) -> Result<Option<(String, String)>> {
-        Ok(self
-            .of
+    let mut of = conn.prepare_cached("SELECT session_id, role FROM messages WHERE id = ?1")?;
+    let mut of = |id: i64| -> Result<Option<(String, String)>> {
+        Ok(of
             .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?)
-    }
-
-    fn at(&mut self, id: i64, session_id: &str, role: String) -> Result<Looked> {
+    };
+    let mut text_of = conn.prepare_cached(&has_terms_sql(terms))?;
+    const WANTED: &str =
+        "(?1 IS NULL OR tool = ?1) AND (?2 IS NULL OR project LIKE ?2 ESCAPE '\\')";
+    let mut session = conn.prepare_cached(&format!(
+        "SELECT session_id, tool, path, project, title, started, msg_count, kind,
+                (archived_at IS NOT NULL)
+         FROM files WHERE session_id = ?3 AND {WANTED} LIMIT 1"
+    ))?;
+    let project = filters
+        .project
+        .map(|p| format!("%{}%", escape_like(&crate::util::nfc(p))));
+    let mut hit = |id: i64, session_id: &str, role: String| -> Result<Looked> {
         let wanted = |roles: &[Role]| roles.iter().any(|wanted| wanted.label() == role);
-        if !self.filters.roles.is_none_or(wanted) {
+        if !filters.roles.is_none_or(wanted) {
             return Ok(Looked::OtherMessage);
         }
-        let args = rusqlite::params_from_iter(has_terms_args(id, self.terms));
-        let text = self.text_of.query_row(args, |r| r.get::<_, String>(0));
+        let args = rusqlite::params_from_iter(has_terms_args(id, terms));
+        let text = text_of.query_row(args, |r| r.get::<_, String>(0));
         let Some(text) = text.optional()? else {
             return Ok(Looked::OtherMessage);
         };
-        let args = params![self.filters.tool, self.project, session_id];
-        let row = self.session.query_row(args, |r| {
+        let row = session.query_row(params![filters.tool, project, session_id], |r| {
             Ok(SessionRow {
                 last_active: None,
                 session_id: r.get(0)?,
@@ -2985,85 +2934,105 @@ impl<'c, 'a> Look<'c, 'a> {
                 account: None,
             })
         });
-        let snippet = snippet_around(&text, self.terms);
+        let snippet = snippet_around(&text, terms);
         Ok(match row.optional()? {
             Some(row) => Looked::Hit(Box::new(Hit { row, role, snippet })),
             None => Looked::OtherSession,
         })
+    };
+
+    let mut done = std::collections::HashSet::new();
+    let (mut hits, mut oldest) = (Vec::new(), None);
+    let mut rest = messages;
+    let mut by_session = None;
+    while let Some((id, older)) = rest.split_last() {
+        if hits.len() >= limit {
+            return Ok((hits, oldest));
+        }
+        if messages.len() - rest.len() == one_by_one {
+            let mut sessions = conn.prepare_cached(&format!(
+                "SELECT DISTINCT session_id FROM files WHERE {WANTED}"
+            ))?;
+            let sessions = sessions
+                .query_map(params![filters.tool, project], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            // Each session is a step at least.
+            if sessions.len() < rest.len() {
+                by_session = Some((sessions, *id));
+                break;
+            }
+        }
+        rest = older;
+        let Some((session_id, role)) = of(*id)? else {
+            continue;
+        };
+        if done.contains(&session_id) {
+            continue;
+        }
+        match hit(*id, &session_id, role)? {
+            Looked::OtherMessage => continue,
+            // One that the filters leave out is not looked at again either.
+            Looked::OtherSession => {}
+            Looked::Hit(found) => {
+                hits.push(*found);
+                oldest = Some(*id);
+            }
+        }
+        done.insert(session_id);
     }
-}
+    let Some((sessions, top)) = by_session else {
+        return Ok((hits, oldest));
+    };
 
-/// Messages of some sessions from the newest one on, up to the first hit of each.
-struct BySession<'c, 'm> {
-    older: rusqlite::CachedStatement<'c>,
-    /// The ones to look at, sorted by id. `None` is every message.
-    messages: Option<&'m [i64]>,
-    /// The newest one left of each session, which the index of the sessions has.
-    newest: std::collections::BinaryHeap<(i64, String)>,
-}
-
-impl<'c, 'm> BySession<'c, 'm> {
-    fn new(
-        conn: &'c Connection,
-        sessions: Vec<String>,
-        messages: Option<&'m [i64]>,
-    ) -> Result<Self> {
-        let mut older = conn.prepare_cached(NEWEST_OF_SESSION)?;
-        let mut newest = std::collections::BinaryHeap::new();
-        for session_id in sessions {
-            if let Some(id) = newest_in_session(&mut older, &session_id, messages, i64::MAX)? {
+    // The newest message left of each session, which the index of the sessions has.
+    let mut older = conn.prepare_cached(NEWEST_OF_SESSION)?;
+    let mut newest = std::collections::BinaryHeap::new();
+    for session_id in sessions {
+        if !done.contains(&session_id) {
+            if let Some(id) = newest_in_session(&mut older, &session_id, rest, top)? {
                 newest.push((id, session_id));
             }
         }
-        Ok(BySession {
-            older,
-            messages,
-            newest,
-        })
     }
-
-    /// Look at the newest message left.
-    fn next(&mut self, look: &mut Look<'_, '_>) -> Result<Option<(i64, Looked)>> {
-        let Some((id, session_id)) = self.newest.pop() else {
-            return Ok(None);
+    while hits.len() < limit {
+        let Some((id, session_id)) = newest.pop() else {
+            break;
         };
-        let role = look.of(id)?.map(|(_, role)| role).unwrap_or_default();
-        let looked = look.at(id, &session_id, role)?;
-        if matches!(looked, Looked::OtherMessage) {
-            let older = newest_in_session(&mut self.older, &session_id, self.messages, id - 1)?;
-            if let Some(id) = older {
-                self.newest.push((id, session_id));
+        let role = of(id)?.map(|(_, role)| role).unwrap_or_default();
+        match hit(id, &session_id, role)? {
+            Looked::Hit(found) => {
+                hits.push(*found);
+                oldest = Some(id);
+            }
+            Looked::OtherSession => {}
+            Looked::OtherMessage => {
+                if let Some(id) = newest_in_session(&mut older, &session_id, rest, id - 1)? {
+                    newest.push((id, session_id));
+                }
             }
         }
-        Ok(Some((id, looked)))
     }
+    Ok((hits, oldest))
 }
 
 const NEWEST_OF_SESSION: &str =
     "SELECT id FROM messages WHERE session_id = ?1 AND id <= ?2 ORDER BY id DESC LIMIT 1";
 
-/// The newest of `messages` that is in a session and not after `top`. They are sorted by id, and
-/// `None` is every message.
+/// The newest of `messages`, which are sorted by id, that is in a session and not after `top`.
 ///
 /// It goes from a message of the one to the next older of the other. Those of a session are
 /// mostly in a row, so that is a few steps however long it is.
 fn newest_in_session(
     older: &mut rusqlite::Statement<'_>,
     session_id: &str,
-    messages: Option<&[i64]>,
+    messages: &[i64],
     top: i64,
 ) -> Result<Option<i64>> {
-    let mut of_session = |top: i64| {
-        let id = older.query_row(params![session_id, top], |r| r.get::<_, i64>(0));
-        id.optional()
-    };
-    let Some(messages) = messages else {
-        return Ok(of_session(top)?);
-    };
     let up_to = |top: i64| &messages[..messages.partition_point(|id| *id <= top)];
     let mut left = up_to(top);
     while let Some(id) = left.last() {
-        match of_session(*id)? {
+        let of_session = older.query_row(params![session_id, id], |r| r.get(0));
+        match of_session.optional()? {
             Some(found) if found == *id => return Ok(Some(found)),
             Some(older) => left = up_to(older),
             None => break,
@@ -3085,11 +3054,10 @@ enum Looked {
 /// floor. All terms must match the same messages.text row.
 ///
 /// Perf: SQLite scans messages to find matching rows, then the newest 50,000
-/// matches in the sessions that the filters let through reach session grouping. A
-/// session with no match among those newest candidates can be missed. With trigram, the unified search dispatcher uses
-/// this only when every term is short and `short_terms` has nothing to
-/// go by; any longer term stays on FTS. Other tokenizer specs use FTS for short
-/// terms too. LIKE has no rank, so results are ordered by recency.
+/// matches reach session grouping. A session with no match among those newest
+/// candidates can be missed. [`search`] scans the newest messages only in this
+/// way, and goes on session by session. LIKE has no rank, so results are ordered
+/// by recency.
 pub fn search_like(
     conn: &Connection,
     query: &str,
@@ -3154,19 +3122,20 @@ fn search_like_terms(
         sql.push_str(" AND m.text LIKE ? ESCAPE '\\'");
         args.push(Box::new(format!("%{}%", escape_like(&term.text))));
     }
-    if filters.by_session() {
-        // Before the cap: the newest matches can all be in other sessions.
-        sql.push_str(" AND +m.session_id IN (SELECT f.session_id FROM files f WHERE 1=1");
-        filters.add_by_session(&mut sql, &mut args);
-        sql.push(')');
-    }
     sql.push_str(" ORDER BY m.id DESC LIMIT ?)");
     args.push(Box::new(SCAN_CAP));
     sql.push_str(
         " x JOIN files f ON f.session_id = x.sid
          WHERE 1=1",
     );
-    filters.add_by_session(&mut sql, &mut args);
+    if let Some(t) = filters.tool {
+        sql.push_str(" AND f.tool = ?");
+        args.push(Box::new(t.to_string()));
+    }
+    if let Some(p) = filters.project {
+        sql.push_str(" AND f.project LIKE ? ESCAPE '\\'");
+        args.push(Box::new(format!("%{}%", escape_like(&crate::util::nfc(p)))));
+    }
     sql.push_str(&format!(
         " GROUP BY f.session_id ORDER BY max(x.mid) DESC LIMIT {limit}"
     ));
@@ -4389,7 +4358,7 @@ mod native_id_tests {
         let mut older = conn.prepare(NEWEST_OF_SESSION).unwrap();
         let mut of = |session: &str, messages: &[i64], top: i64| {
             older.reset_status(rusqlite::StatementStatus::VmStep);
-            let id = newest_in_session(&mut older, session, Some(messages), top).unwrap();
+            let id = newest_in_session(&mut older, session, messages, top).unwrap();
             let steps = older.get_status(rusqlite::StatementStatus::VmStep);
             assert!(steps < 200, "{steps} steps for {session} up to {top}");
             id
@@ -4444,7 +4413,7 @@ mod native_id_tests {
         // Not every candidate is there, and not each has the term.
         let all: Vec<i64> = (1..=610).filter(|id| id % 5 != 0).collect();
         let terms = parse_search_terms("ab");
-        let (mut found, mut gave_up) = (0, 0);
+        let (mut found, mut stopped) = (0, 0);
         for limit in [0, 1, 4, 100] {
             for tool in [None, Some("a"), Some("none")] {
                 for project in [None, Some("x")] {
@@ -4468,19 +4437,18 @@ mod native_id_tests {
                         for one_by_one in [0, 1, 7, 90, 470] {
                             assert_eq!(of(one_by_one), expected, "{limit} {tool:?} {project:?}");
                         }
-                        // And so does reading the sessions themselves, or it gives up.
+                        // And so does reading the messages of each session, as far as it goes.
                         let every: Vec<i64> = (1..=600).collect();
-                        let (expected_of_every, _) =
+                        let (every, _) =
                             newest_hits_after(&conn, &every, &terms, limit, filters, usize::MAX)
                                 .unwrap();
-                        for most in [0, 1, 40, 600] {
-                            let hits =
+                        for most in [Some(0), Some(1), Some(40), Some(600), None] {
+                            let (hits, all_read) =
                                 newest_by_session(&conn, &terms, limit, filters, most).unwrap();
-                            gave_up += usize::from(hits.is_none());
-                            assert!(hits.is_some() || most < 600);
-                            if let Some(hits) = hits {
-                                assert!(plain(&hits) == plain(&expected_of_every), "{most}");
-                            }
+                            assert!(plain(&every).starts_with(&plain(&hits)), "{most:?}");
+                            assert!(!all_read || hits.len() == every.len(), "{most:?}");
+                            assert!(all_read || most.is_some_and(|most| most < 600));
+                            stopped += usize::from(!all_read);
                         }
                         found += expected.0.len();
                     }
@@ -4488,7 +4456,7 @@ mod native_id_tests {
             }
         }
         assert!(found > 200, "{found}");
-        assert!(gave_up > 20, "{gave_up}");
+        assert!(stopped > 20, "{stopped}");
     }
 
     /// Session, role and snippet of each.
@@ -4536,6 +4504,13 @@ mod native_id_tests {
             let project = ["/x", "/y", "/z"][n % 3];
             add_file(&conn, &format!("s{n}"), ["a", "b"][n % 2], project, 1);
         }
+        // One of `a` is in a file of another tool as well.
+        conn.execute(
+            "INSERT INTO files(path, mtime, size, session_id, tool, project, msg_count, kind)
+             VALUES ('again', 0, 0, 's6', 'other', '/w', 1, 'main')",
+            [],
+        )
+        .unwrap();
         let roles = [Role::User, Role::Assistant, Role::Tool];
         for n in 0..397_usize {
             // Each has a length, and so a rank, of its own. The sessions differ in how good
@@ -4569,7 +4544,7 @@ mod native_id_tests {
                         };
                         let all = query.search(&conn, 100).unwrap();
                         // With few and with many messages in the sessions, as the files say.
-                        for (most, messages) in [4, 50, 396]
+                        for (most, messages) in [4, 50, 396, 397, 1_000]
                             .into_iter()
                             .flat_map(|most| [(most, 1), (most, 50_000)])
                         {
@@ -4579,6 +4554,9 @@ mod native_id_tests {
                             for limit in [5, 100] {
                                 let hits = query.search(&conn, limit).unwrap();
                                 let expected = &all[..all.len().min(limit)];
+                                assert!(hits
+                                    .iter()
+                                    .all(|hit| tool.is_none_or(|tool| hit.row.tool == tool)));
                                 if filters.by_session() {
                                     assert_eq!(plain(&hits), plain(expected), "{most} {limit}");
                                 } else {
@@ -4592,42 +4570,6 @@ mod native_id_tests {
             }
         }
         assert!(more > 20, "{more}");
-    }
-
-    /// One session with fifty thousand newer messages does not hide the others: a common term
-    /// is looked for session by session, and what is looked for in the messages themselves only
-    /// where the filter lets it.
-    #[test]
-    fn a_common_short_term_is_found_behind_the_newest_messages_with_it() {
-        let conn = Connection::open_in_memory().unwrap();
-        create_cache_schema(&conn).unwrap();
-        for (session, tool) in [("old", "a"), ("other", "b"), ("busy", "b")] {
-            add_file(&conn, session, tool, "/x", 1);
-        }
-        for session in ["old", "other"] {
-            add_message(&conn, session, Role::User, "ab and more");
-        }
-        conn.execute_batch(
-            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i <= 50000)
-             INSERT INTO messages(session_id, role, text) SELECT 'busy', 'user', 'abc' FROM n;
-             INSERT INTO msgs(rowid, text) SELECT id, text FROM messages WHERE id > 2;",
-        )
-        .unwrap();
-        let terms = parse_search_terms("ab");
-        let of = |tool| SearchFilters {
-            tool,
-            project: None,
-            roles: None,
-        };
-        for scan_rows in [None, Some(SHORT_TERM_SCAN_ROWS)] {
-            let found =
-                search_short_terms(&conn, &terms, 10, of(None), scan_rows, Some(100)).unwrap();
-            let sessions: Vec<_> = plain(&found.hits).iter().map(|hit| hit.0).collect();
-            assert_eq!(sessions, ["busy", "other", "old"]);
-            assert_eq!(found.newest_only, None);
-        }
-        let hits = search_like_terms(&conn, &terms, 10, of(Some("a")), None).unwrap();
-        assert_eq!(plain(&hits), [("old", "user", "\u{2}ab\u{3} and more")]);
     }
 
     #[test]

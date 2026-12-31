@@ -32,10 +32,8 @@ pub(crate) enum LookUp {
     },
     /// The index of how messages end would do it: see [`index_ends`].
     NeedsEnds,
-    /// Each of them is in more than `most` messages. That is not worth it, as the newest
-    /// messages have enough of them.
-    Common,
-    /// No term is short, or their case folds in another way than ASCII.
+    /// No term is short, their case folds in another way than ASCII, or each of them is in more
+    /// than `most` messages. That is not worth it, as the newest messages have enough of them.
     Nothing,
 }
 
@@ -65,7 +63,7 @@ pub(crate) fn look_up<'a>(
         }
     }
     if found.is_empty() {
-        return Ok(LookUp::Common);
+        return Ok(LookUp::Nothing);
     }
     let ends = has_ends(conn)?;
     if !ends && longest == Some(1) {
@@ -92,7 +90,7 @@ pub(crate) fn look_up<'a>(
             // A message of two characters cannot have two terms of two.
             with_tiny: ends || terms.len() > 1,
         },
-        None => LookUp::Common,
+        None => LookUp::Nothing,
     })
 }
 
@@ -304,7 +302,7 @@ mod tests {
                 with_tiny,
             } => Some((messages, with_tiny)),
             LookUp::NeedsEnds => panic!("{terms:?} needs the ends"),
-            LookUp::Common | LookUp::Nothing => None,
+            LookUp::Nothing => None,
         }
     }
 

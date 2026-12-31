@@ -79,6 +79,35 @@ fn rows_carry_the_active_account_from_the_swapdex_timeline() {
         "other tool's events never bleed over"
     );
 
+    // A search has them too, however it finds the sessions.
+    for id in ["s-old", "s-mid", "s-new"] {
+        conn.execute(
+            "INSERT INTO messages(session_id, role, text) VALUES (?1, 'user', 'needle')",
+            [id],
+        )
+        .unwrap();
+    }
+    conn.execute(
+        "INSERT INTO msgs(rowid, text) SELECT id, text FROM messages",
+        [],
+    )
+    .unwrap();
+    for (query, tool) in [
+        ("needle", None),
+        ("needle", Some("codex")),
+        ("n", None),
+        ("n", Some("codex")),
+    ] {
+        let hits = index::search(&conn, query, 10, tool, None).unwrap();
+        let mut accounts: Vec<_> = hits.iter().map(|h| h.row.account.as_deref()).collect();
+        accounts.sort_unstable();
+        assert_eq!(
+            accounts,
+            [None, Some("personal"), Some("work")],
+            "{query} {tool:?}"
+        );
+    }
+
     // JSON contract: the field is named `account` (null when unknown).
     let j = serde_json::to_string(&rows).unwrap();
     assert!(j.contains("\"account\":\"work\""), "{j}");

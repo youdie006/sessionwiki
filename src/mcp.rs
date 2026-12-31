@@ -675,8 +675,8 @@ fn search_notes(
             "Add a term of 3 or more characters to search every session."
         };
         notes.push(format!(
-            "This index cannot look up terms this short, so only the newest {rows} \
-             messages were searched. {more}"
+            "This index cannot look up terms this short or this common, so only the newest \
+             {rows} messages were searched. {more}"
         ));
     }
     if no_hits && terms > 1 {
@@ -1155,6 +1155,12 @@ mod tests {
         c.execute_batch("DROP INDEX idx_messages_end").unwrap();
         // Newer than s1's message, and enough of them to fill the window.
         c.execute(
+            "INSERT INTO files(path, mtime, size, session_id, tool, project, msg_count, kind)
+             VALUES ('/fake/filler.jsonl', 0, 0, 'filler', 'codex', '/proj', ?1, 'main')",
+            params![crate::index::SHORT_TERM_SCAN_ROWS as i64],
+        )
+        .unwrap();
+        c.execute(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
              INSERT INTO messages(session_id, role, text) SELECT 'filler', 'user', 'x' FROM n",
             params![crate::index::SHORT_TERM_SCAN_ROWS as i64],
@@ -1175,6 +1181,16 @@ mod tests {
             }
         };
         until_it_is_made();
+        // A filter that leaves few messages has them all read.
+        c.execute_batch("DROP INDEX IF EXISTS idx_messages_end")
+            .unwrap();
+        let (v, text) = tool(
+            "search_sessions",
+            json!({"query": "4", "tool": "claude-code"}),
+        );
+        assert!(text.contains("s1"), "{text}");
+        assert_eq!(v["result"]["content"].as_array().unwrap().len(), 1, "{v}");
+        crate::index::index_message_ends(&c).unwrap();
         let (v, text) = tool("search_sessions", json!({"query": "4"}));
         assert!(text.contains("s1"), "{text}");
         assert_eq!(v["result"]["content"].as_array().unwrap().len(), 1, "{v}");
