@@ -2537,6 +2537,12 @@ fn search_fts_terms(
     Ok(hits)
 }
 
+/// Until it is dropped, `conn` reads one state of the index, whatever a sync writes meanwhile.
+fn one_state(conn: &Connection) -> Result<Option<rusqlite::Transaction<'_>>> {
+    let begin = conn.is_autocommit().then(|| conn.unchecked_transaction());
+    Ok(begin.transpose()?)
+}
+
 /// Which messages are ranked.
 enum Among<'a> {
     /// The best of all matches. The filters by session come after.
@@ -2566,11 +2572,7 @@ impl RankedQuery<'_> {
     /// Without a filter by session a very common query can omit sessions whose matches rank
     /// below that cap; narrowing the terms or a filter surfaces the long tail.
     fn search(&self, conn: &Connection, limit: usize) -> Result<Vec<Hit>> {
-        // One state of the index for all of it.
-        let _reading = match conn.is_autocommit() {
-            true => Some(conn.unchecked_transaction()?),
-            false => None,
-        };
+        let _one_state = one_state(conn)?;
         if self.filters.leave_at_most(conn, NEWEST_ROWS)? {
             return self.best(conn, limit, &Among::Left(&[], None));
         }
@@ -2585,6 +2587,9 @@ impl RankedQuery<'_> {
             // What is left ranks below what was found, so it goes after it.
             let found: Vec<&str> = hits.iter().map(|hit| hit.row.session_id.as_str()).collect();
             let more = self.best(conn, limit - hits.len(), &Among::Left(&found, most))?;
+            if more.is_empty() {
+                break;
+            }
             hits.extend(more);
         }
         Ok(hits)
@@ -2783,6 +2788,7 @@ fn newest_by_session(
     filters: SearchFilters<'_>,
     most: Option<usize>,
 ) -> Result<(Vec<Hit>, bool)> {
+    let _one_state = one_state(conn)?;
     let mut sql = String::from(
         "SELECT (SELECT max(m.id) FROM messages m WHERE m.session_id = f.session_id) AS newest,
                 f.session_id

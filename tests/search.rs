@@ -1073,6 +1073,45 @@ fn a_filter_finds_a_short_term_behind_fifty_thousand_others() {
     }
 }
 
+/// A sync that writes at the same time replaces messages. The search sees one state of them.
+#[test]
+fn a_session_is_found_while_its_messages_are_replaced() {
+    let _guard = LOCK.lock().unwrap();
+    let (conn, _) = fresh_index();
+    seed_message(&conn, "written", "é");
+    seed_message(&conn, "other", "spare");
+    seed_many(&conn, "long", 4_000, "nothing of it");
+    conn.execute("DELETE FROM messages WHERE session_id = 'other'", [])
+        .unwrap();
+    let writer = index::open().unwrap();
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let until = done.clone();
+    let writing = std::thread::spawn(move || {
+        let mut replaced = 0;
+        while !until.load(Ordering::SeqCst) {
+            // The same message under another id, still older than those of the other session.
+            replaced += writer
+                .execute(
+                    "UPDATE messages SET id = 3 - id WHERE session_id = 'written'",
+                    [],
+                )
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_micros(500));
+        }
+        replaced
+    });
+    let missed = (0..40)
+        .filter(|_| {
+            index::search(&conn, "é", 10, None, None)
+                .unwrap()
+                .is_empty()
+        })
+        .count();
+    done.store(true, Ordering::SeqCst);
+    assert!(writing.join().unwrap() > 1);
+    assert_eq!(missed, 0);
+}
+
 /// A filter that leaves more messages than the caller reads still has the index asked.
 #[test]
 fn a_filter_does_not_keep_a_bounded_search_from_the_index() {

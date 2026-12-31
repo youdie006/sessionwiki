@@ -33,7 +33,8 @@ pub(crate) enum LookUp {
     /// The index of how messages end would do it: see [`index_ends`].
     NeedsEnds,
     /// No term is short, their case folds in another way than ASCII, or each of them is in more
-    /// than `most` messages. That is not worth it, as the newest messages have enough of them.
+    /// than `most` messages. That is not worth it, as the newest messages of most sessions have
+    /// them.
     Nothing,
 }
 
