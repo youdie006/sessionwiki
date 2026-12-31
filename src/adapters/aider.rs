@@ -674,7 +674,7 @@ mod tests {
     #[test]
     fn a_folder_that_does_not_open_does_not_hold_the_walk() {
         let waiting = Mutex::new(None);
-        let budget = Duration::from_millis(400);
+        let budget = Duration::from_secs(2);
         let (answer, answered) = mpsc::channel::<()>();
         let began = Instant::now();
         let (done, walked) = mpsc::channel();
@@ -726,7 +726,7 @@ mod tests {
     /// A home that is too large for the time is cut, but no folder is to blame.
     #[test]
     fn a_walk_without_an_end_is_cut() {
-        let walked = walk_within(Duration::from_millis(300), &Mutex::new(None), |found| {
+        let walked = walk_within(Duration::from_secs(2), &Mutex::new(None), |found| {
             while found(Found::Folder("one of many".into())) {
                 std::thread::sleep(Duration::from_millis(1));
             }

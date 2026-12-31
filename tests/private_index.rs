@@ -227,11 +227,12 @@ fn whoever_waits_for_a_sync_hears_whose_it_is() {
 
     let other = std::fs::File::options().write(true).open(&lock).unwrap();
     other.lock().unwrap();
-    std::fs::write(&lock, "4242").unwrap();
+    // Longer than that of the sync at the end, which has to replace all of it.
+    std::fs::write(&lock, "4000000000").unwrap();
     let since = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
     other.set_modified(since).unwrap();
     let since = chrono::DateTime::<chrono::Local>::from(since).format("%Y-%m-%d %H:%M");
-    let whose = format!("Another sessionwiki (process 4242, since {since}) is updating");
+    let whose = format!("Another sessionwiki (process 4000000000, since {since}) is updating");
     let run = home.run("search --json -- zebras", &[]);
     let said = String::from_utf8_lossy(&run.stderr).into_owned();
     assert!(said.contains(&whose), "{said}");
@@ -242,7 +243,7 @@ fn whoever_waits_for_a_sync_hears_whose_it_is() {
     let said = String::from_utf8_lossy(&run.stderr).into_owned();
     assert!(said.contains("Another sessionwiki is updating"), "{said}");
 
-    std::fs::write(&lock, "4242").unwrap();
+    std::fs::write(&lock, "4000000000").unwrap();
     other.set_modified(std::time::SystemTime::now()).unwrap();
     let waits = sync(&mut bin());
     std::thread::sleep(std::time::Duration::from_millis(1500));
@@ -250,6 +251,6 @@ fn whoever_waits_for_a_sync_hears_whose_it_is() {
     other.unlock().unwrap();
     let said = waits.wait_with_output().unwrap();
     let said = String::from_utf8_lossy(&said.stderr).into_owned();
-    assert!(said.contains("(process 4242, since "), "{said}");
+    assert!(said.contains("(process 4000000000, since "), "{said}");
     assert_eq!(std::fs::read_to_string(&lock).unwrap(), me);
 }
