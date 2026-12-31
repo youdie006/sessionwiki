@@ -4923,7 +4923,7 @@ mod native_id_tests {
                                     .iter()
                                     .all(|hit| tool.is_none_or(|tool| hit.row.tool == tool)));
                                 assert!(all_of_account(&hits, account), "{account:?}");
-                                if filters.by_session() {
+                                if tool.or(project).or(account).is_some() {
                                     assert_eq!(plain(&hits), plain(expected), "{most} {limit}");
                                 } else {
                                     assert!(plain(expected).starts_with(&plain(&hits)));
