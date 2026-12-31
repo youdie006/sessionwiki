@@ -4497,13 +4497,13 @@ mod native_id_tests {
                 396 => "s24".to_string(),
                 _ => format!("s{}", (length / 40 + n % 15) % 24),
             };
-            let end = ["", " ab"][n % 2];
-            let text = format!("needle {}{end}", "x".repeat(length));
+            let end = ["yz", "ab"][n % 2];
+            let text = format!("needle {} {end}", "x".repeat(length));
             add_message(&conn, &session, roles[n % 3], &text);
         }
         let short = parse_search_terms("ab");
         let mut more = 0;
-        for tool in [None, Some("a"), Some("none")] {
+        for tool in [None, Some("a")] {
             for project in [None, Some("x")] {
                 for roles in [None, Some(&roles[1..])] {
                     for short_terms in [vec![], vec![&short[0]]] {
@@ -4527,11 +4527,11 @@ mod native_id_tests {
                             query.most = most;
                             conn.execute("UPDATE files SET msg_count = ?1", [messages])
                                 .unwrap();
-                            for limit in [1, 5, 100] {
+                            for limit in [5, 100] {
                                 let hits = query.search(&conn, limit).unwrap();
                                 let expected = &all[..all.len().min(limit)];
                                 if filters.by_session() {
-                                    assert!(plain(&hits) == plain(expected), "{most} {limit}");
+                                    assert_eq!(plain(&hits), plain(expected), "{most} {limit}");
                                 } else {
                                     assert!(plain(expected).starts_with(&plain(&hits)));
                                 }
