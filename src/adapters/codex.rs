@@ -1142,7 +1142,7 @@ mod tests {
             ),
         ];
         for (kind, name) in [("function_call", "shell"), ("custom_tool_call", "exec")] {
-            for (outputs, expected) in [(&aborted, true), (&printed, false)] {
+            for (outputs, expected) in [(&aborted[..], true), (&printed[..], false)] {
                 for output in outputs {
                     let rollout = [
                         json!({"type":"session_meta","payload":{"cwd":"/repo"}}),
