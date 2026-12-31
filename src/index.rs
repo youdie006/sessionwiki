@@ -4724,6 +4724,7 @@ mod native_id_tests {
                 (Some("none"), None, None),
                 (None, None, Some("work")),
                 (None, None, Some("home")),
+                (Some("a"), None, Some("home")),
                 (Some("b"), Some("x"), Some("home")),
                 (Some("b"), None, Some("work")),
                 (None, None, Some("nobody")),
@@ -4766,6 +4767,12 @@ mod native_id_tests {
                     // As does reading the messages from the newest on.
                     let hits = search_like_terms(&conn, &terms, limit, filters, None).unwrap();
                     assert_eq!(plain(&hits), plain(&every), "{limit} {filters:?}");
+                    if limit > 0 && roles.is_none() {
+                        let nothing = tool == Some("none")
+                            || account == Some("nobody")
+                            || (tool, account) == (Some("b"), Some("work"));
+                        assert_eq!(hits.is_empty(), nothing, "{limit} {filters:?}");
+                    }
                     found += expected.0.len();
                 }
             }
@@ -4787,15 +4794,16 @@ mod native_id_tests {
             .collect()
     }
 
-    /// Every other session of `a` is of the account `work`, and nearly all of the others of
-    /// `home`. Some have no account.
+    /// Some sessions of the tool `a` are of the account `work`, others of it and of `b` are of
+    /// `home`, and some of both have none.
     fn add_accounts(conn: &Connection) {
         conn.execute(
             "UPDATE files SET started = CASE rowid % 5
                  WHEN 0 THEN NULL
                  WHEN 1 THEN '1970-01-01T00:00:50+00:00'
                  WHEN 2 THEN '1970-01-01T01:02:30+01:00'
-                 ELSE '1970-01-01T00:02:40+00:00' END",
+                 WHEN 3 THEN '1970-01-01T00:02:40+00:00'
+                 ELSE '1970-01-01T00:03:40+00:00' END",
             [],
         )
         .unwrap();
@@ -4899,6 +4907,7 @@ mod native_id_tests {
                             most: 1_000,
                         };
                         let all = query.search(&conn, 100).unwrap();
+                        assert!(!all.is_empty(), "{filters:?}");
                         // With few and with many messages in the sessions, as the files say.
                         for (most, messages) in [4, 50, 396, 397, 1_000]
                             .into_iter()
