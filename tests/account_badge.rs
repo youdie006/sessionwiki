@@ -161,18 +161,15 @@ fn serve_off_boundary_clears_badges_until_later_restore() {
     std::env::remove_var("SESSIONWIKI_SWAPDEX_TIMELINE");
 }
 
-/// `--account` picks among all sessions, not among those that would be shown without it: here
-/// the newest and the best matches are all of another account.
-#[test]
-fn the_account_option_finds_sessions_behind_those_of_other_accounts() {
-    let _g = LOCK.lock().unwrap();
+/// One session from before the first switch, three of `work`, and then 60 of `home`, which are
+/// newer and match better. Returns their folder, which has the timeline too.
+fn work_behind_home() -> tempfile::TempDir {
     let home = tempfile::tempdir().unwrap();
     std::env::set_var("SESSIONWIKI_DATA", home.path().join("data"));
     let conn = index::open().unwrap();
     std::env::remove_var("SESSIONWIKI_DATA");
-    let timeline = home.path().join("timeline.jsonl");
     std::fs::write(
-        &timeline,
+        home.path().join("timeline.jsonl"),
         concat!(
             "{\"ts\":1000,\"tool\":\"codex\",\"account\":\"work\",\"action\":\"use\"}\n",
             "{\"ts\":2000,\"tool\":\"codex\",\"account\":\"home\",\"action\":\"use\"}\n",
@@ -204,53 +201,59 @@ fn the_account_option_finds_sessions_behind_those_of_other_accounts() {
     for n in 0..60 {
         add(&format!("home-{n:02}"), 2100 + n, "needle");
     }
+    home
+}
 
-    let run = |args: &[&str], timeline: &std::path::Path| -> Vec<(String, Option<String>)> {
-        let out = std::process::Command::new(env!("CARGO_BIN_EXE_sessionwiki"))
-            .args(args)
-            .args(["--json", "--no-sync"])
-            .env_clear()
-            .env("HOME", home.path())
-            .env("XDG_DATA_HOME", home.path().join("share"))
-            .env("SESSIONWIKI_DATA", home.path().join("data"))
-            .env("SESSIONWIKI_SWAPDEX_TIMELINE", timeline)
-            .output()
-            .unwrap();
-        let said = String::from_utf8_lossy(&out.stderr);
-        assert!(out.status.success(), "{args:?}: {said}");
-        let rows: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap();
-        rows.iter()
-            .map(|row| {
-                let account = row["account"].as_str().map(str::to_owned);
-                (row["id"].as_str().unwrap().to_owned(), account)
-            })
-            .collect()
-    };
-    let of_work = |ids: &[&str]| -> Vec<(String, Option<String>)> {
-        let of = |id: &&str| (id.to_string(), Some("work".to_string()));
-        ids.iter().map(of).collect()
-    };
-    let work = |args: &[&str]| run(&[args, &["--account", "work"]].concat(), &timeline);
+/// The ids that the binary gives for an account, each of which has to have its badge.
+fn ids_of(home: &std::path::Path, timeline: &str, account: &str, args: &[&str]) -> Vec<String> {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_sessionwiki"))
+        .args(args)
+        .args(["--account", account, "--json", "--no-sync"])
+        .env_clear()
+        .env("HOME", home)
+        .env("XDG_DATA_HOME", home.join("share"))
+        .env("SESSIONWIKI_DATA", home.join("data"))
+        .env("SESSIONWIKI_SWAPDEX_TIMELINE", home.join(timeline))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{args:?}: {said}");
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap();
+    rows.iter()
+        .map(|row| {
+            assert_eq!(row["account"], account, "{args:?}");
+            row["id"].as_str().unwrap().to_owned()
+        })
+        .collect()
+}
 
-    assert_eq!(work(&["search", "needle"]), of_work(&["work-2", "work-1"]));
-    assert_eq!(work(&["search", "needle", "-n", "1"]), of_work(&["work-2"]));
-    assert_eq!(work(&["search", "ne"]), of_work(&["work-2", "work-1"]));
-    assert_eq!(work(&["search", "ne", "-n", "1"]), of_work(&["work-2"]));
-    assert_eq!(
-        work(&["list"]),
-        of_work(&["work-3", "work-2", "work-1"]),
-        "the most recent first"
-    );
-    assert_eq!(work(&["list", "-n", "1"]), of_work(&["work-3"]));
-
-    // An account that is not there has no sessions, and neither has one without a timeline.
-    for command in [&["search", "needle"][..], &["search", "ne"], &["list"]] {
-        let nobody = [command, &["--account", "nobody"]].concat();
-        assert_eq!(run(&nobody, &timeline), []);
-        let without = home.path().join("absent.jsonl");
-        let work = [command, &["--account", "work"]].concat();
-        assert_eq!(run(&work, &without), []);
+/// `--account` picks among all sessions, not among those that are shown without it.
+#[test]
+fn search_finds_an_account_behind_better_matches_of_another() {
+    let _g = LOCK.lock().unwrap();
+    let home = work_behind_home();
+    let of = |account, args: &[&str]| ids_of(home.path(), "timeline.jsonl", account, args);
+    // A word is looked up and ranked, two characters go by the newest message.
+    for query in ["needle", "ne"] {
+        let search = ["search", query];
+        assert_eq!(of("work", &search), ["work-2", "work-1"]);
+        assert_eq!(of("work", &["search", query, "-n", "1"]), ["work-2"]);
+        assert_eq!(of("nobody", &search), [""; 0]);
+        let without = ids_of(home.path(), "absent.jsonl", "work", &search);
+        assert_eq!(without, [""; 0], "no timeline, no accounts");
     }
+}
+
+#[test]
+fn list_finds_an_account_behind_newer_sessions_of_another() {
+    let _g = LOCK.lock().unwrap();
+    let home = work_behind_home();
+    let of = |account, args: &[&str]| ids_of(home.path(), "timeline.jsonl", account, args);
+    assert_eq!(of("work", &["list", "-n", "1"]), ["work-3"]);
+    assert_eq!(of("work", &["list"]), ["work-3", "work-2", "work-1"]);
+    assert_eq!(of("nobody", &["list"]), [""; 0]);
+    let without = ids_of(home.path(), "absent.jsonl", "work", &["list"]);
+    assert_eq!(without, [""; 0], "no timeline, no accounts");
 }
 
 #[test]
