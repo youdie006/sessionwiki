@@ -284,11 +284,8 @@ impl Adapter for Codex {
                         }
                         Some("function_call_output" | "custom_tool_call_output") => {
                             let payload = v.get("payload").unwrap_or(&Value::Null);
-                            let (output, is_error) = payload
-                                .get("output")
-                                .map(unwrap_output_value)
-                                .unwrap_or_default();
-                            patches.result(payload, &output, is_error);
+                            let (output, is_error) = call_output(payload);
+                            let is_error = patches.result(payload, &output, is_error) || is_error;
                             messages.push(Message::tool_result(
                                 ts,
                                 ToolResult {
@@ -407,10 +404,7 @@ impl Adapter for Codex {
                 match payload.get("type").and_then(Value::as_str) {
                     Some("function_call" | "custom_tool_call") => all.call(payload),
                     Some("function_call_output" | "custom_tool_call_output") => {
-                        let (output, is_error) = payload
-                            .get("output")
-                            .map(unwrap_output_value)
-                            .unwrap_or_default();
+                        let (output, is_error) = call_output(payload);
                         all.result(payload, &output, is_error);
                     }
                     _ => {}
@@ -523,11 +517,6 @@ impl Patches {
     const VERIFY_FAILED: &'static str = "apply_patch verification failed";
 
     fn call(&mut self, payload: &Value) {
-        let mut paths = Vec::new();
-        touched_by(payload, &mut paths);
-        if paths.is_empty() {
-            return;
-        }
         let id = call_id(payload);
         let text = payload
             .get("input")
@@ -538,18 +527,22 @@ impl Patches {
             let direct = payload.get("name").and_then(Value::as_str) == Some("apply_patch");
             self.single.insert(id.clone(), direct);
         }
-        self.calls.push((id, paths));
+        let mut paths = Vec::new();
+        touched_by(payload, &mut paths);
+        if !paths.is_empty() {
+            self.calls.push((id, paths));
+        }
     }
 
     /// A script or shell command can fail after its patch applied, or print
     /// apply_patch's error text from a log, so it failed only if it failed with
-    /// that error.
-    fn result(&mut self, payload: &Value, output: &str, is_error: bool) {
+    /// that error. Returns whether the call is a patch that did.
+    fn result(&mut self, payload: &Value, output: &str, is_error: bool) -> bool {
         let Some(id) = call_id(payload) else {
-            return;
+            return false;
         };
         let Some(&direct) = self.single.get(&id) else {
-            return;
+            return false;
         };
         let verify_failed = output.contains(Self::VERIFY_FAILED);
         let failed = if direct {
@@ -560,6 +553,7 @@ impl Patches {
         if failed {
             self.failed.insert(id);
         }
+        failed
     }
 
     /// Whether a raw line can be a result that says a patch failed.
@@ -643,6 +637,15 @@ fn mcp_result_text(result: Option<&Value>) -> String {
         .unwrap_or_default()
 }
 
+/// What a call put out, and whether it failed or was aborted.
+fn call_output(payload: &Value) -> (String, bool) {
+    let Some(output) = payload.get("output") else {
+        return Default::default();
+    };
+    let (text, is_error) = unwrap_output_value(output);
+    (text, is_error || is_aborted(output))
+}
+
 /// Flatten a result payload's `output` to text and an error flag. A string is
 /// unwrapped as one chunk. The `exec` tool returns an array: a preamble block
 /// (`Script completed\nWall time ...\nOutput:`), then one JSON chunk per
@@ -672,6 +675,38 @@ fn unwrap_output_value(output: &Value) -> (String, bool) {
             (parts.join("\n"), is_error)
         }
         _ => (String::new(), false),
+    }
+}
+
+/// Whether a call was aborted: Codex records `aborted by user after 4.2s` in place of its
+/// output then. A command can print that too, so it has to be all there is, without the header
+/// that the output of a command has.
+fn is_aborted(output: &Value) -> bool {
+    fn says_so(text: &str) -> bool {
+        let text = match text.split_once('\n') {
+            Some((header, text)) if header.starts_with("Wall time: ") => text,
+            _ => text,
+        };
+        let Some(after) = text.strip_prefix("aborted by user") else {
+            return false;
+        };
+        let seconds = after
+            .strip_prefix(" after ")
+            .and_then(|after| after.strip_suffix('s'));
+        after.is_empty() || seconds.is_some_and(|seconds| seconds.parse::<f64>().is_ok())
+    }
+    fn only_block(blocks: &[Value]) -> Option<&str> {
+        match blocks {
+            [block] => block.get("text").and_then(Value::as_str),
+            _ => None,
+        }
+    }
+    match output {
+        Value::String(text) if text.starts_with('[') => serde_json::from_str::<Vec<Value>>(text)
+            .is_ok_and(|blocks| only_block(&blocks).is_some_and(says_so)),
+        Value::String(text) => says_so(text),
+        Value::Array(blocks) => only_block(blocks).is_some_and(says_so),
+        _ => false,
     }
 }
 
@@ -795,6 +830,7 @@ fn js_cmd_literal(call: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{ToolEvent, ToolPart};
 
     /// `scan` counts sessions the way `list` and `stats` do: a rollout whose
     /// session_meta names a subagent thread is not a session of its own, and
@@ -958,6 +994,11 @@ mod tests {
             ),
             patch("abort", "apply_patch", &one("src/d.rs")),
             output("abort", json!("aborted by user after 4.2s")),
+            patch("block", "apply_patch", &one("src/v.rs")),
+            output(
+                "block",
+                json!(r#"[{"type":"text","text":"aborted by user after 4.2s"}]"#),
+            ),
             patch(
                 "script",
                 "exec",
@@ -1046,6 +1087,85 @@ mod tests {
         std::fs::write(&file, failed_patch_rollout()).unwrap();
         let session = Codex::default().parse(&file).unwrap();
         assert_eq!(sorted(session.touched), APPLIED);
+    }
+
+    /// The results of a rollout by call: whether each is an error.
+    fn errors(rollout: &str) -> Vec<(String, bool)> {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("rollout-2026-10-01T00-00-00-abc.jsonl");
+        std::fs::write(&file, rollout).unwrap();
+        let session = Codex::default().parse(&file).unwrap();
+        session
+            .messages
+            .into_iter()
+            .filter_map(|m| match m.tool {
+                Some(ToolEvent::Part(ToolPart::Result(r))) => Some((r.call_id?, r.is_error)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_patch_codex_did_not_apply_is_shown_as_an_error() {
+        let failed: Vec<String> = errors(&failed_patch_rollout())
+            .into_iter()
+            .filter_map(|(id, is_error)| is_error.then_some(id))
+            .collect();
+        // `other` and `two` are scripts that failed. `printed` only printed the phrase.
+        let expected = [
+            "verify", "exit", "text", "process", "abort", "block", "script", "other", "two",
+            "first",
+        ];
+        assert_eq!(failed, expected);
+    }
+
+    /// Codex says so in place of the output, whatever the tool was.
+    #[test]
+    fn a_call_the_user_aborted_is_shown_as_an_error() {
+        let aborted = [
+            json!("aborted by user after 4.2s"),
+            json!("aborted by user after 12s"),
+            json!("aborted by user"),
+            json!("Wall time: 10.0 seconds\naborted by user"),
+            json!(r#"[{"type":"text","text":"aborted by user after 31.5s"}]"#),
+            json!([{"type":"input_text","text":"aborted by user after 0.4s"}]),
+        ];
+        let printed = [
+            json!("aborted by user after 4.2s\nand then it went on"),
+            json!("aborted by user after lunch"),
+            json!("the job was aborted by user after 4.2s"),
+            json!(r#"{"output":"aborted by user after 4.2s","metadata":{"exit_code":0}}"#),
+            json!("Exit code: 0\nWall time: 1 seconds\nOutput:\naborted by user"),
+            json!(
+                r#"[{"type":"text","text":"aborted by user after 4.2s"},{"type":"text","text":"x"}]"#
+            ),
+        ];
+        for (kind, name) in [("function_call", "shell"), ("custom_tool_call", "exec")] {
+            for (outputs, expected) in [(&aborted, true), (&printed, false)] {
+                for output in outputs {
+                    let rollout = [
+                        json!({"type":"session_meta","payload":{"cwd":"/repo"}}),
+                        json!({"type":"response_item","payload":{"type":kind,"call_id":"c","name":name,"arguments":"{}","input":"x"}}),
+                        json!({"type":"response_item","payload":{"type":format!("{kind}_output"),"call_id":"c","output":output}}),
+                    ];
+                    let rollout = rollout.map(|line| line.to_string() + "\n").concat();
+                    let got = errors(&rollout);
+                    assert_eq!(got, [("c".to_owned(), expected)], "{kind} {output}");
+                }
+            }
+        }
+    }
+
+    /// A patch that names no file is one that failed as well.
+    #[test]
+    fn a_patch_codex_could_not_read_is_shown_as_an_error() {
+        let rollout = [
+            json!({"type":"session_meta","payload":{"cwd":"/repo"}}),
+            json!({"type":"response_item","payload":{"type":"custom_tool_call","call_id":"c","name":"apply_patch","input":"*** Begin Patch\nnothing\n*** End Patch"}}),
+            json!({"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"c","output":"apply_patch verification failed: invalid hunk at line 2"}}),
+        ];
+        let rollout = rollout.map(|line| line.to_string() + "\n").concat();
+        assert_eq!(errors(&rollout), [("c".to_owned(), true)]);
     }
 
     /// The same when the patches sit in the middle of a windowed rollout.

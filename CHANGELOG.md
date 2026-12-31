@@ -6,6 +6,16 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+### Fixed
+
+- Codex: a patch that did not apply (`apply_patch verification failed`) and any
+  call that the user aborted (`aborted by user after 4.2s`) were shown as `ok`
+  by `show`, `brief` and the web page, and with `is_error: false` in the JSON.
+  They are errors now, with the reason beside it. Codex sessions that are
+  indexed already are read once more on the next sync, which takes about ten
+  minutes for 61 GB of them (#202, reported by
+  yuehsuan).
+
 ## [0.35.4] - 2026-12-30
 
 ### Fixed
