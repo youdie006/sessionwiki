@@ -237,9 +237,11 @@ fn whoever_waits_for_a_sync_hears_whose_it_is() {
         .status()
         .unwrap()
         .success());
+    let killed = "4000000000"; // left by one that was killed, and longer than the next
+    std::fs::write(&lock, killed).unwrap();
     let mut still = sync();
     let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while in_lock().is_empty() && std::time::Instant::now() < end {
+    while ["", killed].contains(&in_lock().as_str()) && std::time::Instant::now() < end {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     let since = std::fs::metadata(&lock).unwrap().modified().unwrap();
