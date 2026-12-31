@@ -25,6 +25,14 @@ semantic versioning once it reaches 1.0.
   They are errors now, with the reason beside it. Codex sessions that are
   indexed already are read once more on the next sync, which takes about ten
   minutes for 61 GB of them (#202, reported by yuehsuan).
+- Codex: after a thread was reverted, the part since then was listed twice, once
+  from its rollout and once from the history database (#203, reported by
+  yuehsuan). Codex names that rollout `<thread>_<rollout>` and keeps its items
+  under the second id, but only the first was compared. The second listing goes
+  away on the next sync, and its tags and note move to the one that stays.
+- Codex: when the rollout from before a revert was gone, its archived copy was
+  deleted from the index as soon as the rollout after the revert was as long,
+  as if it were the same conversation under a new path. It stays now.
 
 ## [0.35.4] - 2026-12-30
 
