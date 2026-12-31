@@ -161,6 +161,101 @@ fn serve_off_boundary_clears_badges_until_later_restore() {
     std::env::remove_var("SESSIONWIKI_SWAPDEX_TIMELINE");
 }
 
+/// One session from before the first switch, three of `work`, and then 60 of `home`, which are
+/// newer and match better. Returns their folder, which has the timeline too.
+fn work_behind_home() -> tempfile::TempDir {
+    let home = tempfile::tempdir().unwrap();
+    std::env::set_var("SESSIONWIKI_DATA", home.path().join("data"));
+    let conn = index::open().unwrap();
+    std::env::remove_var("SESSIONWIKI_DATA");
+    std::fs::write(
+        home.path().join("timeline.jsonl"),
+        concat!(
+            "{\"ts\":1000,\"tool\":\"codex\",\"account\":\"work\",\"action\":\"use\"}\n",
+            "{\"ts\":2000,\"tool\":\"codex\",\"account\":\"home\",\"action\":\"use\"}\n",
+        ),
+    )
+    .unwrap();
+    let add = |id: &str, at: i64, text: &str| {
+        let started = chrono::DateTime::from_timestamp(at, 0).unwrap();
+        seed(&conn, id, "codex", &started.to_rfc3339());
+        conn.execute(
+            "INSERT INTO messages(session_id, role, text) VALUES (?1, 'user', ?2)",
+            [id, text],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO msgs(rowid, text) VALUES (last_insert_rowid(), ?1)",
+            [text],
+        )
+        .unwrap();
+    };
+    add("before", 500, "a needle from before the first switch");
+    add(
+        "work-1",
+        1100,
+        "one needle in much more text than the others",
+    );
+    add("work-2", 1200, "one needle in more text");
+    add("work-3", 1300, "nothing of it");
+    for n in 0..60 {
+        add(&format!("home-{n:02}"), 2100 + n, "needle");
+    }
+    home
+}
+
+/// The ids that the binary gives for an account, each of which has to have its badge.
+fn ids_of(home: &std::path::Path, timeline: &str, account: &str, args: &[&str]) -> Vec<String> {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_sessionwiki"))
+        .args(args)
+        .args(["--account", account, "--json", "--no-sync"])
+        .env_clear()
+        .env("HOME", home)
+        .env("XDG_DATA_HOME", home.join("share"))
+        .env("SESSIONWIKI_DATA", home.join("data"))
+        .env("SESSIONWIKI_SWAPDEX_TIMELINE", home.join(timeline))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{args:?}: {said}");
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap();
+    rows.iter()
+        .map(|row| {
+            assert_eq!(row["account"], account, "{args:?}");
+            row["id"].as_str().unwrap().to_owned()
+        })
+        .collect()
+}
+
+/// `--account` picks among all sessions, not among those that are shown without it.
+#[test]
+fn search_finds_an_account_behind_better_matches_of_another() {
+    let _g = LOCK.lock().unwrap();
+    let home = work_behind_home();
+    let of = |account, args: &[&str]| ids_of(home.path(), "timeline.jsonl", account, args);
+    // A word is looked up and ranked, two characters go by the newest message.
+    for query in ["needle", "ne"] {
+        let search = ["search", query];
+        assert_eq!(of("work", &search), ["work-2", "work-1"]);
+        assert_eq!(of("work", &["search", query, "-n", "1"]), ["work-2"]);
+        assert_eq!(of("nobody", &search), [""; 0]);
+        let without = ids_of(home.path(), "absent.jsonl", "work", &search);
+        assert_eq!(without, [""; 0], "no timeline, no accounts");
+    }
+}
+
+#[test]
+fn list_finds_an_account_behind_newer_sessions_of_another() {
+    let _g = LOCK.lock().unwrap();
+    let home = work_behind_home();
+    let of = |account, args: &[&str]| ids_of(home.path(), "timeline.jsonl", account, args);
+    assert_eq!(of("work", &["list", "-n", "1"]), ["work-3"]);
+    assert_eq!(of("work", &["list"]), ["work-3", "work-2", "work-1"]);
+    assert_eq!(of("nobody", &["list"]), [""; 0]);
+    let without = ids_of(home.path(), "absent.jsonl", "work", &["list"]);
+    assert_eq!(without, [""; 0], "no timeline, no accounts");
+}
+
 #[test]
 fn no_timeline_means_null_accounts() {
     let _g = LOCK.lock().unwrap();
