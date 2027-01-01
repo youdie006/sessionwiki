@@ -1123,11 +1123,27 @@ pub fn brief(
     json: bool,
     no_sync: bool,
 ) -> Result<()> {
+    print_brief(id, json, no_sync, |session| {
+        brief_text(session, max_chars, include_tools, true)
+    })
+}
+
+/// `brief --user`: only what the user said, all of it.
+pub fn brief_user(id: &str, json: bool, no_sync: bool) -> Result<()> {
+    print_brief(id, json, no_sync, user_messages)
+}
+
+fn print_brief(
+    id: &str,
+    json: bool,
+    no_sync: bool,
+    markdown: impl Fn(&crate::model::Session) -> String,
+) -> Result<()> {
     let mut conn = index::open()?;
     let row = resolve_lazy(&mut conn, id, no_sync)?;
     let mut session = load_session(&conn, &row)?;
     redact_session_for_export(&mut session);
-    let markdown = brief_text(&session, max_chars, include_tools, true);
+    let markdown = markdown(&session);
     if json {
         let v = serde_json::json!({
             "id": session.id,
@@ -1155,6 +1171,46 @@ pub fn brief_markdown(
     include_tools: bool,
 ) -> String {
     brief_text(session, max_chars, include_tools, false)
+}
+
+/// Every message of the user in full and in order, with its turn and its time: what was asked
+/// for, approved, corrected and changed, without the answers. A turn is an index into the
+/// session's messages, which `session_window` takes, so the answers around it can be read.
+fn user_messages(session: &crate::model::Session) -> String {
+    let mut listed = Vec::new();
+    let mut of_tools = 0;
+    for (turn, m) in session.messages.iter().enumerate() {
+        if m.role != Role::User {
+            continue;
+        }
+        // As in `brief_text`: what is printed here is made to be handed on.
+        let text = crate::redact::redact(m.text.trim());
+        if is_put_in_by_a_tool(&text) {
+            of_tools += 1;
+            continue;
+        }
+        let at =
+            m.ts.map_or_else(String::new, |ts| format!(", {}", fmt_date(Some(ts))));
+        listed.push(format!("**User (turn {turn}{at}):**\n{text}\n"));
+    }
+    let of_tools = match of_tools {
+        0 => String::new(),
+        n => format!(
+            "; {n} more hold only what a tool put in under the user's name and are not listed"
+        ),
+    };
+    format!(
+        "# What the user said: {}\n\n- Tool: {} | Project: {} | Date: {}\n- Source: {}\n\
+         - {} of {} messages, with the turns counted from 0{of_tools}\n\n{}",
+        crate::redact::redact(&session.title),
+        crate::redact::redact(session.tool),
+        crate::redact::redact(&session.project),
+        fmt_date(session.started),
+        crate::redact::redact(&session.path.display().to_string()),
+        listed.len(),
+        session.messages.len(),
+        listed.join("\n")
+    )
 }
 
 /// The markdown briefing used by `brief` and as LLM input for `summarize`.
@@ -1231,7 +1287,7 @@ pub(crate) fn brief_text(
                 if n == 1 { "is" } else { "are" },
                 // A flag of the command line, which the other readers do not have.
                 if include_source {
-                    "; `--max-chars` makes room for more"
+                    "; `--max-chars` makes room for more, `--user` lists them all"
                 } else {
                     ""
                 }
@@ -2248,7 +2304,11 @@ mod tests {
     }
 
     fn brief_of(messages: Vec<crate::model::Message>, max_chars: usize) -> String {
-        let session = crate::model::Session {
+        brief_text(&session_of(messages), max_chars, false, true)
+    }
+
+    fn session_of(messages: Vec<crate::model::Message>) -> crate::model::Session {
+        crate::model::Session {
             id: "s1".into(),
             tool: "codex",
             path: "/p/s.jsonl".into(),
@@ -2260,8 +2320,7 @@ mod tests {
             messages,
             touched: Vec::new(),
             edits: Vec::new(),
-        };
-        brief_text(&session, max_chars, false, true)
+        }
     }
 
     /// The session of issue #214: an approval, a long stretch of work with the instruction
@@ -2409,6 +2468,56 @@ mod tests {
         ] {
             assert!(!is_put_in_by_a_tool(text), "{text}");
         }
+    }
+
+    /// For going through the decisions of several long sessions (#214).
+    #[test]
+    fn what_the_user_said_is_listed_in_full_and_in_order() {
+        let secret = "sk-abcdefghijklmnopqrstuvwxyz0123456789ABCD";
+        let long = format!("FIRST {} LAST", "不可省略 ".repeat(20_000));
+        let mut messages = vec![
+            said(Role::User, "build A"),
+            said(Role::Assistant, "ASSISTANT"),
+            said(Role::User, "<system-reminder>NOISE</system-reminder>"),
+            said(Role::Tool, "TOOL"),
+            said(
+                Role::User,
+                &format!("  the key is {secret}\n\n# not a heading of ours\n"),
+            ),
+            said(Role::User, "[Request interrupted by user]"),
+            said(Role::User, &long),
+        ];
+        messages[0].ts = Some("2026-12-31T10:00:30Z".parse().unwrap());
+        let mut session = session_of(messages);
+        let out = user_messages(&session);
+        let (header, rest) = out.split_once("\n\n**User").unwrap();
+        assert_eq!(
+            format!("**User{rest}"),
+            format!(
+                "**User (turn 0, 2026-12-31 10:00):**\nbuild A\n\n\
+                 **User (turn 4):**\nthe key is [redacted:openai]\n\n# not a heading of ours\n\n\
+                 **User (turn 6):**\n{long}\n"
+            )
+        );
+        assert!(
+            header.starts_with("# What the user said: a title\n\n"),
+            "{header}"
+        );
+        assert!(header.contains("- Tool: codex | Project: /p"), "{header}");
+        assert!(
+            header.contains("- 3 of 7 messages, with the turns counted from 0"),
+            "{header}"
+        );
+        assert!(
+            header.contains("2 more hold only what a tool put in under the user's name"),
+            "{header}"
+        );
+
+        session.messages.truncate(1);
+        let out = user_messages(&session);
+        assert!(!out.contains("more hold only"), "{out}");
+        session.messages.clear();
+        assert!(user_messages(&session).contains("- 0 of 0 messages"));
     }
 
     /// Whatever the lengths and the budget: a message is there, or in a range that is named.
