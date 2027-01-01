@@ -1164,8 +1164,11 @@ pub(crate) fn brief_text(
     include_tools: bool,
     include_source: bool,
 ) -> String {
-    let mut blocks: Vec<String> = Vec::new();
-    for m in &session.messages {
+    let mut blocks: Vec<BriefBlock> = Vec::new();
+    for (turn, m) in session.messages.iter().enumerate() {
+        let mut push = |text: String, said: Option<String>| {
+            blocks.push(BriefBlock { turn, text, said });
+        };
         // Every caller sends this somewhere: `brief` is written to be pasted
         // into another session, `recall` prints it for the same, `summarize`
         // pipes it to an external LLM CLI, and the MCP server hands it to a
@@ -1177,8 +1180,14 @@ pub(crate) fn brief_text(
         // leaked prefix, and the marker that replaces it is short.
         let text = crate::redact::redact(m.text.trim());
         match m.role {
-            Role::User => blocks.push(format!("**User:**\n{text}")),
-            Role::Assistant => blocks.push(format!("**Assistant:**\n{text}")),
+            Role::User => {
+                let said = (!is_put_in_by_a_tool(&text)).then(|| {
+                    let text = crate::window::cap_msg(&text, SAID_CHARS);
+                    format!("**User (turn {turn}):**\n{text}")
+                });
+                push(format!("**User:**\n{text}"), said);
+            }
+            Role::Assistant => push(format!("**Assistant:**\n{text}"), None),
             Role::Tool => {
                 if crate::tool_summary::is_compact_summary_message(m) {
                     let mut block = format!("> [tool] {text}");
@@ -1193,62 +1202,51 @@ pub(crate) fn brief_text(
                             }
                         }
                     }
-                    blocks.push(block);
+                    push(block, None);
                 } else if include_tools {
-                    blocks.push(format!("> [tool] {}", truncate(&text, 200)));
+                    push(format!("> [tool] {}", truncate(&text, 200)), None);
                 }
             }
         }
     }
 
-    // Budgeting: keep the head and the tail, drop the middle. The opening
-    // frames the task and the tail holds the latest state - both matter
-    // more than the middle of a long session. Cap individual blocks first,
-    // or a single giant message starves both ends.
+    // Cap individual blocks first, or a single giant message starves both ends.
     let block_cap = (max_chars / 4).max(400);
-    let blocks: Vec<String> = blocks
-        .into_iter()
-        .map(|b| {
-            if b.chars().count() > block_cap {
-                let cut: String = b.chars().take(block_cap).collect();
-                format!("{cut}\n*[... message truncated ...]*")
-            } else {
-                b
-            }
-        })
-        .collect();
-    let total: usize = blocks.iter().map(|b| b.len() + 2).sum();
-    let body = if total <= max_chars {
-        blocks.join("\n\n")
+    for block in &mut blocks {
+        if block.text.chars().count() > block_cap {
+            let cut: String = block.text.chars().take(block_cap).collect();
+            block.text = format!("{cut}\n*[... message truncated ...]*");
+        }
+    }
+    let total: usize = blocks.iter().map(|b| b.text.len() + 2).sum();
+    let (body, left_out) = if total <= max_chars {
+        let all: Vec<&str> = blocks.iter().map(|b| b.text.as_str()).collect();
+        (all.join("\n\n"), None)
     } else {
-        let half = max_chars / 2;
-        let mut head: Vec<&String> = Vec::new();
-        let mut used = 0;
-        for b in &blocks {
-            if used + b.len() > half {
-                break;
-            }
-            used += b.len() + 2;
-            head.push(b);
-        }
-        let mut tail: Vec<&String> = Vec::new();
-        let mut used_tail = 0;
-        for b in blocks.iter().rev() {
-            if used_tail + b.len() > half || head.len() + tail.len() >= blocks.len() {
-                break;
-            }
-            used_tail += b.len() + 2;
-            tail.push(b);
-        }
-        tail.reverse();
-        let omitted = blocks.len() - head.len() - tail.len();
-        let mut parts: Vec<String> = head.into_iter().cloned().collect();
-        if omitted > 0 {
-            parts.push(format!("*[... {omitted} messages omitted ...]*"));
-        }
-        parts.extend(tail.into_iter().cloned());
-        parts.join("\n\n")
+        let (body, left_out) = shorten(&blocks, max_chars);
+        (body, Some(left_out))
     };
+    let shortened = left_out.map_or_else(String::new, |left_out| {
+        let of_user = match left_out.of_user {
+            0 => "None of them is from the user.".to_owned(),
+            n => format!(
+                "{n} of them {} from the user and can change what is said here{}.",
+                if n == 1 { "is" } else { "are" },
+                // A flag of the command line, which the other readers do not have.
+                if include_source {
+                    "; `--max-chars` makes room for more"
+                } else {
+                    ""
+                }
+            ),
+        };
+        format!(
+            "\n- Shortened: {} of {} messages are left out where it says so, with the turns \
+             counted from 0. {of_user}",
+            left_out.messages,
+            session.messages.len()
+        )
+    });
 
     // The Source line is the absolute session-file path; omitted for the MCP
     // path so a home dir / username never reaches a consuming agent.
@@ -1264,14 +1262,128 @@ pub(crate) fn brief_text(
     let tool = crate::redact::redact(session.tool);
     let project = crate::redact::redact(&session.project);
     format!(
-        "# Previous session: {}\n\n- Tool: {} | Project: {} | Date: {}{}\n\n{}\n",
+        "# Previous session: {}\n\n- Tool: {} | Project: {} | Date: {}{}{}\n\n{}\n",
         title,
         tool,
         project,
         fmt_date(session.started),
         source_line,
+        shortened,
         body
     )
+}
+
+/// How much is kept of a message from the user in the part that a briefing leaves out.
+const SAID_CHARS: usize = 300;
+
+/// Room for the line that stands for what is left out before such a message.
+const MARK_CHARS: usize = 72;
+
+/// A message as a briefing shows it.
+struct BriefBlock {
+    /// Its index in the session, as `session_window` counts.
+    turn: usize,
+    text: String,
+    /// What is shown of it in the part that is left out otherwise: the user said it.
+    said: Option<String>,
+}
+
+/// How much a briefing leaves out.
+struct LeftOut {
+    messages: usize,
+    of_user: usize,
+}
+
+/// Whether all of a user's message is text that a tool put in under the user's name.
+fn is_put_in_by_a_tool(text: &str) -> bool {
+    is_harness_noise(text) && text.trim_end().ends_with(['>', ']'])
+}
+
+/// The head and the tail of a session that is longer than `max_chars`, and what the user said
+/// between them. The opening frames the task and the tail holds the latest state, but an
+/// instruction from the middle can take back what the opening says (#214). A quarter of the room
+/// is for that. If it is not enough, the last instructions are kept, as they count.
+fn shorten(blocks: &[BriefBlock], max_chars: usize) -> (String, LeftOut) {
+    let ends = |room: usize| {
+        let half = room / 2;
+        let fitting = |lengths: &mut dyn Iterator<Item = usize>| {
+            let mut used = 0;
+            let fits = lengths.take_while(|length| {
+                let fits = used + length <= half;
+                used += length + 2;
+                fits
+            });
+            fits.count()
+        };
+        let head = fitting(&mut blocks.iter().map(|b| b.text.len()));
+        let tail = fitting(&mut blocks[head..].iter().rev().map(|b| b.text.len()));
+        head..blocks.len() - tail
+    };
+    let room = |block: &BriefBlock| block.said.as_ref().map(|s| s.len() + 2 + MARK_CHARS);
+
+    let quarter = max_chars / 4;
+    let wanted: usize = blocks[ends(max_chars - quarter)]
+        .iter()
+        .filter_map(room)
+        .sum();
+    let mut left = quarter.min(wanted);
+    let middle = ends(max_chars - left);
+    let mut first_said = middle.end;
+    for (i, block) in blocks
+        .iter()
+        .enumerate()
+        .take(middle.end)
+        .skip(middle.start)
+        .rev()
+    {
+        let Some(room) = room(block) else { continue };
+        if room > left {
+            break;
+        }
+        left -= room;
+        first_said = i;
+    }
+
+    let mut left_out = LeftOut {
+        messages: 0,
+        of_user: 0,
+    };
+    let mut parts: Vec<String> = Vec::new();
+    let mut gap: Option<(usize, usize, usize)> = None;
+    let mut close = |gap: &mut Option<(usize, usize, usize)>, parts: &mut Vec<String>| {
+        let Some((first, last, of_user)) = gap.take() else {
+            return;
+        };
+        left_out.messages += last - first + 1;
+        left_out.of_user += of_user;
+        let turns = if first == last {
+            format!("turn {first}")
+        } else {
+            format!("turns {first}-{last}")
+        };
+        let of_user = match of_user {
+            0 => String::new(),
+            n => format!(", {n} of them from the user"),
+        };
+        parts.push(format!("*[... {turns} left out{of_user} ...]*"));
+    };
+    for (i, block) in blocks.iter().enumerate() {
+        let shown = if !middle.contains(&i) {
+            Some(&block.text)
+        } else {
+            block.said.as_ref().filter(|_| i >= first_said)
+        };
+        if let Some(shown) = shown {
+            close(&mut gap, &mut parts);
+            parts.push(shown.clone());
+        } else {
+            let (first, _, of_user) = gap.unwrap_or((block.turn, 0, 0));
+            let of_user = of_user + usize::from(block.said.is_some());
+            gap = Some((first, block.turn, of_user));
+        }
+    }
+    close(&mut gap, &mut parts);
+    (parts.join("\n\n"), left_out)
 }
 
 const SUMMARIZE_INSTRUCTION: &str = "You are summarizing a transcript of an AI coding session. \
@@ -2095,6 +2207,193 @@ mod tests {
         );
         assert_eq!(shell_path(std::path::Path::new("/w/it's")), "'/w/it'\\''s'");
         assert_eq!(shell_path(std::path::Path::new("/w/a\\b")), "'/w/a\\b'");
+    }
+
+    fn said(role: Role, text: &str) -> crate::model::Message {
+        crate::model::Message {
+            role,
+            text: text.to_owned(),
+            ts: None,
+            tool: None,
+        }
+    }
+
+    fn brief_of(messages: Vec<crate::model::Message>, max_chars: usize) -> String {
+        let session = crate::model::Session {
+            id: "s1".into(),
+            tool: "codex",
+            path: "/p/s.jsonl".into(),
+            project: "/p".into(),
+            started: None,
+            ended: None,
+            title: "a title".into(),
+            subagent: false,
+            messages,
+            touched: Vec::new(),
+            edits: Vec::new(),
+        };
+        brief_text(&session, max_chars, false, true)
+    }
+
+    /// The session of issue #214: an approval, a long stretch of work with the instruction
+    /// that took the approval back in the middle of it, and another long stretch.
+    #[test]
+    fn a_brief_keeps_what_the_user_said_in_the_part_that_it_leaves_out() {
+        let mut messages = vec![said(Role::User, "STARTMARK go ahead with A")];
+        let work = |c: &'static str| (0..60).map(move |i| format!("{i}{}", c.repeat(400)));
+        messages.extend(work("x").map(|t| said(Role::Assistant, &t)));
+        messages.push(said(
+            Role::User,
+            "REVOKEMARK A failed, do not retry, read only from now on",
+        ));
+        messages.extend(work("y").map(|t| said(Role::Assistant, &t)));
+        messages.push(said(Role::Assistant, "ENDMARK B is done"));
+        let out = brief_of(messages, 24_000);
+        for mark in ["STARTMARK", "**User (turn 61):**\nREVOKEMARK", "ENDMARK"] {
+            assert!(out.contains(mark), "{mark} is not in:\n{out}");
+        }
+        let gaps: Vec<&str> = out
+            .lines()
+            .filter(|l| l.contains("left out ...]"))
+            .collect();
+        assert_eq!(gaps.len(), 2, "{gaps:?}");
+        assert!(gaps[0].ends_with("-60 left out ...]*"), "{gaps:?}");
+        assert!(gaps[1].starts_with("*[... turns 62-"), "{gaps:?}");
+        let header = out.split("\n\n").nth(1).unwrap();
+        assert!(header.contains("of 123 messages are left out"), "{header}");
+        assert!(
+            header.contains("None of them is from the user."),
+            "{header}"
+        );
+        assert!(out.len() <= 24_000 + 600, "{}", out.len());
+    }
+
+    #[test]
+    fn a_brief_without_room_for_all_the_user_said_keeps_the_last_of_it_and_says_so() {
+        let mut messages = Vec::new();
+        for i in 0..200 {
+            messages.push(said(Role::User, &format!("U{i}. {}", "please ".repeat(20))));
+            messages.push(said(
+                Role::Assistant,
+                &format!("A{i}. {}", "done ".repeat(60)),
+            ));
+        }
+        let out = brief_of(messages, 8_000);
+        let kept: Vec<usize> = (0..200)
+            .filter(|i| out.contains(&format!("U{i}. ")))
+            .collect();
+        let last_gap = kept.windows(2).rposition(|w| w[1] != w[0] + 1).unwrap();
+        assert!(kept[0] == 0 && *kept.last().unwrap() == 199, "{kept:?}");
+        assert!(last_gap < 10, "only the oldest ones are missing: {kept:?}");
+        let from_the_middle = out.matches("**User (turn ").count();
+        assert!((6..=9).contains(&from_the_middle), "{from_the_middle}");
+        let missing = 200 - kept.len();
+        let header = out.split("\n\n").nth(1).unwrap();
+        assert!(
+            header.contains(&format!("{missing} of them are from the user")),
+            "{missing}: {header}"
+        );
+        assert!(header.contains("--max-chars"), "{header}");
+        assert!(out.contains(&format!(" left out, {missing} of them from the user ...]")));
+        assert!(out.len() <= 8_000 + 600, "{}", out.len());
+    }
+
+    #[test]
+    fn a_brief_that_leaves_nothing_out_does_not_say_that_it_does() {
+        let out = brief_of(
+            vec![said(Role::User, "hello"), said(Role::Assistant, "hi")],
+            4_000,
+        );
+        assert!(!out.contains("left out") && !out.contains("turn"), "{out}");
+        assert!(
+            out.contains("**User:**\nhello\n\n**Assistant:**\nhi\n"),
+            "{out}"
+        );
+    }
+
+    /// A long message can have the instruction at either end.
+    #[test]
+    fn a_brief_keeps_both_ends_of_a_long_message_from_the_part_it_leaves_out() {
+        let filler = || said(Role::Assistant, &"work ".repeat(200));
+        let mut messages: Vec<_> = (0..20).map(|_| filler()).collect();
+        let secret = "sk-abcdefghijklmnopqrstuvwxyz0123456789ABCD";
+        let long = format!(
+            "FIRST {} {secret} {} LAST",
+            "a ".repeat(70),
+            "b ".repeat(900)
+        );
+        messages[10] = said(Role::User, &long);
+        // What a tool puts in under the user's name is not what the user said.
+        messages[8] = said(Role::User, "<system-reminder>NOISE</system-reminder>");
+        messages[11] = said(Role::User, "<Button> does not close");
+        let out = brief_of(messages, 6_000);
+        assert!(out.contains("**User (turn 10):**\nFIRST "), "{out}");
+        assert!(out.contains("LAST"), "{out}");
+        assert!(!out.contains("b ".repeat(300).as_str()), "{out}");
+        assert!(!out.contains("sk-abc"), "{out}");
+        assert!(!out.contains("NOISE"), "{out}");
+        assert!(out.contains("<Button> does not close"), "{out}");
+        assert!(out.contains("None of them is from the user."), "{out}");
+    }
+
+    /// Whatever the lengths and the budget: a message is there, or in a range that is named.
+    #[test]
+    fn a_brief_accounts_for_every_message() {
+        let mut state = 88172645463325252_u64;
+        let mut below = move |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        let mut shortened = 0;
+        for _ in 0..400 {
+            let count = 1 + below(60) as usize;
+            let messages: Vec<_> = (0..count)
+                .map(|i| {
+                    let role = [Role::User, Role::Assistant, Role::Assistant][below(3) as usize];
+                    let longest = [5, 400, 2_000][below(3) as usize];
+                    let long = "w ".repeat(below(longest) as usize);
+                    said(role, &format!("#{i}# {long}"))
+                })
+                .collect();
+            let users: Vec<bool> = messages.iter().map(|m| m.role == Role::User).collect();
+            let max_chars = [1, 300, 1_000, 4_000, 9_000][below(5) as usize];
+            let out = brief_of(messages, max_chars);
+            let mut named = vec![false; count];
+            let mut from_user = 0;
+            for line in out.lines().filter(|l| l.starts_with("*[... turn")) {
+                let range = line.split(' ').nth(2).unwrap();
+                let (first, last) = range.split_once('-').unwrap_or((range, range));
+                let range = first.parse().unwrap()..=last.parse::<usize>().unwrap();
+                let in_it = range.clone().filter(|i| users[*i]).count();
+                from_user += in_it;
+                let says = line.contains(&format!(" left out, {in_it} of them from the user ...]"));
+                assert_eq!(says, in_it > 0, "{line}");
+                range.for_each(|i| named[i] = true);
+            }
+            for (i, named) in named.iter().enumerate() {
+                let there = out.contains(&format!("#{i}#"));
+                assert_ne!(
+                    there, *named,
+                    "message {i} of {count} at {max_chars}:\n{out}"
+                );
+            }
+            let left_out = named.iter().filter(|named| **named).count();
+            let header = out.split("\n\n").nth(1).unwrap();
+            assert_eq!(
+                header.contains(&format!("{left_out} of {count} messages are left out")),
+                left_out > 0,
+                "{header}"
+            );
+            assert_eq!(
+                header.contains("None of them is from the user"),
+                left_out > 0 && from_user == 0
+            );
+            assert!(out.len() <= max_chars + 600, "{} at {max_chars}", out.len());
+            shortened += usize::from(left_out > 0);
+        }
+        assert!(shortened > 150, "{shortened}");
     }
 
     #[test]

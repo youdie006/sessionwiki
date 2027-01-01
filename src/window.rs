@@ -90,7 +90,7 @@ fn fold_tool(text: &str, head: usize, tail: usize, byte_cap: usize) -> (String, 
 
 /// Cap a user/assistant message to `max` chars, keeping head and tail so the
 /// intent and the conclusion both survive. Cuts on a char boundary.
-fn cap_msg(text: &str, max: usize) -> String {
+pub(crate) fn cap_msg(text: &str, max: usize) -> String {
     let t = text.trim();
     if t.chars().count() <= max {
         return t.to_string();

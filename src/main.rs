@@ -188,7 +188,9 @@ enum Command {
     Brief {
         /// Session id (prefix is enough), from list/search output
         id: String,
-        /// Budget for the briefing body; the middle of long sessions is omitted
+        /// Budget for the briefing body. Of a longer session it has the head, the
+        /// tail, and what the user said in between as far as there is room, and
+        /// it says which turns are left out
         #[arg(long, default_value_t = 24000)]
         max_chars: usize,
         /// Append bounded tool output to the compact tool summaries

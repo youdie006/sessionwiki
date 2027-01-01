@@ -6,6 +6,16 @@ semantic versioning once it reaches 1.0.
 
 ## [Unreleased]
 
+### Added
+
+- A briefing of a long session (`brief`, `recall`, `summarize` and the
+  `get_session_brief` MCP tool) keeps what the user said in the part that it
+  leaves out. It had only the head and the tail, so an instruction that took
+  back an approval from the start could be missing (#214, suggested by
+  yuehsuan). Up to a quarter of the room is for that, and the latest
+  instructions come first. What is still left out is named by its turns, and
+  the header says how many messages that is and how many are from the user.
+
 ### Fixed
 
 - A folder that does not open no longer holds a sync for ever. The search for
