@@ -1380,12 +1380,20 @@ fn is_put_in_by_a_tool(text: &str) -> bool {
         "turn_aborted",
         "user-prompt-submit-hook",
     ];
-    let text = text.trim();
-    let tag = text
-        .strip_prefix('<')
-        .and_then(|rest| rest.split(['>', ' ', '\n']).next());
-    tag.is_some_and(|tag| TAGS.contains(&tag)) && text.ends_with('>')
-        || text.starts_with("[Request interrupted") && text.ends_with(']')
+    // Block by block: the user can have gone on after one.
+    fn after_block(text: &str) -> Option<&str> {
+        if text.starts_with("[Request interrupted") {
+            return text.split_once(']').map(|(_, rest)| rest);
+        }
+        let tag = text.strip_prefix('<')?.split(['>', ' ', '\n']).next()?;
+        let (_, rest) = text.split_once(&format!("</{tag}>"))?;
+        TAGS.contains(&tag).then_some(rest)
+    }
+    let mut rest = text.trim();
+    while let Some(after) = after_block(rest) {
+        rest = after.trim_start();
+    }
+    rest.is_empty() && !text.trim().is_empty()
 }
 
 /// The head and the tail of a session that is longer than `max_chars`, and what the user said
@@ -2451,6 +2459,8 @@ mod tests {
             "<local-command-stdout>x</local-command-stdout>",
             "<turn_aborted>\nx\n</turn_aborted>",
             "[Request interrupted by user for tool use]",
+            "<system-reminder>a</system-reminder>\n\n<system-reminder>b</system-reminder>",
+            "<bash-stdout a=\"b\">x > y</bash-stdout>",
         ] {
             assert!(is_put_in_by_a_tool(text), "{text}");
         }
@@ -2462,6 +2472,9 @@ mod tests {
             "<command-name>/loop</command-name><command-args>read only</command-args>",
             "<system-reminder>x</system-reminder>\nDo not retry A",
             "<system-reminders>x</system-reminders>",
+            "<system-reminder>x</system-reminder>\nPlease fix <Button>",
+            "[Request interrupted by user] use [0]",
+            "<system-reminder>never closed",
             "[Request interrupted by user] and do not retry A",
             "Do not retry A",
             "",
