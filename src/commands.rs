@@ -1181,10 +1181,7 @@ pub(crate) fn brief_text(
         let text = crate::redact::redact(m.text.trim());
         match m.role {
             Role::User => {
-                let said = (!is_put_in_by_a_tool(&text)).then(|| {
-                    let text = crate::window::cap_msg(&text, SAID_CHARS);
-                    format!("**User (turn {turn}):**\n{text}")
-                });
+                let said = (!is_put_in_by_a_tool(&text)).then(|| text.to_string());
                 push(format!("**User:**\n{text}"), said);
             }
             Role::Assistant => push(format!("**Assistant:**\n{text}"), None),
@@ -1294,9 +1291,45 @@ struct LeftOut {
     of_user: usize,
 }
 
-/// Whether all of a user's message is text that a tool put in under the user's name.
+impl BriefBlock {
+    /// The message as it is shown in the part that is left out otherwise, in at most `room`
+    /// bytes: both of its ends, as the instruction can be at either.
+    fn said_within(&self, room: usize) -> Option<String> {
+        let said = self.said.as_ref()?;
+        // Characters can have up to four bytes, so they are tried and not computed.
+        (40..=SAID_CHARS).rev().step_by(20).find_map(|chars| {
+            let text = crate::window::cap_msg(said, chars);
+            let shown = format!("**User (turn {}):**\n{text}", self.turn);
+            (shown.len() <= room).then_some(shown)
+        })
+    }
+}
+
+/// Whether all of a user's message is text that a tool put in under the user's name. What looks
+/// like markup otherwise can be the user's own.
 fn is_put_in_by_a_tool(text: &str) -> bool {
-    is_harness_noise(text) && text.trim_end().ends_with(['>', ']'])
+    const TAGS: [&str; 14] = [
+        "bash-stderr",
+        "bash-stdout",
+        "codex_internal_context",
+        "environment_context",
+        "local-command-caveat",
+        "local-command-stderr",
+        "local-command-stdout",
+        "recommended_plugins",
+        "session_context",
+        "subagent_notification",
+        "system-reminder",
+        "task-notification",
+        "turn_aborted",
+        "user-prompt-submit-hook",
+    ];
+    let text = text.trim();
+    let tag = text
+        .strip_prefix('<')
+        .and_then(|rest| rest.split(['>', ' ', '\n']).next());
+    tag.is_some_and(|tag| TAGS.contains(&tag)) && text.ends_with('>')
+        || text.starts_with("[Request interrupted") && text.ends_with(']')
 }
 
 /// The head and the tail of a session that is longer than `max_chars`, and what the user said
@@ -1319,29 +1352,25 @@ fn shorten(blocks: &[BriefBlock], max_chars: usize) -> (String, LeftOut) {
         let tail = fitting(&mut blocks[head..].iter().rev().map(|b| b.text.len()));
         head..blocks.len() - tail
     };
-    let room = |block: &BriefBlock| block.said.as_ref().map(|s| s.len() + 2 + MARK_CHARS);
+    let wanted = |block: &BriefBlock| Some(block.said_within(usize::MAX)?.len() + 2 + MARK_CHARS);
 
     let quarter = max_chars / 4;
     let wanted: usize = blocks[ends(max_chars - quarter)]
         .iter()
-        .filter_map(room)
+        .filter_map(wanted)
         .sum();
     let mut left = quarter.min(wanted);
     let middle = ends(max_chars - left);
-    let mut first_said = middle.end;
-    for (i, block) in blocks
-        .iter()
-        .enumerate()
-        .take(middle.end)
-        .skip(middle.start)
-        .rev()
-    {
-        let Some(room) = room(block) else { continue };
-        if room > left {
-            break;
+    let mut said: std::collections::HashMap<usize, String> = Default::default();
+    for block in blocks[middle.clone()].iter().rev() {
+        if block.said.is_none() {
+            continue;
         }
-        left -= room;
-        first_said = i;
+        let Some(shown) = block.said_within(left.saturating_sub(2 + MARK_CHARS)) else {
+            break;
+        };
+        left -= shown.len() + 2 + MARK_CHARS;
+        said.insert(block.turn, shown);
     }
 
     let mut left_out = LeftOut {
@@ -1371,7 +1400,7 @@ fn shorten(blocks: &[BriefBlock], max_chars: usize) -> (String, LeftOut) {
         let shown = if !middle.contains(&i) {
             Some(&block.text)
         } else {
-            block.said.as_ref().filter(|_| i >= first_said)
+            said.get(&block.turn)
         };
         if let Some(shown) = shown {
             close(&mut gap, &mut parts);
@@ -2336,6 +2365,50 @@ mod tests {
         assert!(!out.contains("NOISE"), "{out}");
         assert!(out.contains("<Button> does not close"), "{out}");
         assert!(out.contains("None of them is from the user."), "{out}");
+    }
+
+    /// A character can take three bytes, so 300 of them do not fit into the quarter of the
+    /// 4,000 that `get_session_brief` has by default.
+    #[test]
+    fn a_brief_cuts_a_long_message_to_the_room_there_is() {
+        let filler = || said(Role::Assistant, &"work ".repeat(200));
+        let mut messages: Vec<_> = (0..20).map(|_| filler()).collect();
+        let long = format!("甲站{}乙站", "禁止重跑改為唯讀".repeat(80));
+        messages[7] = said(Role::User, &"older ".repeat(40));
+        messages[10] = said(Role::User, &long);
+        let out = brief_of(messages, 4_000);
+        assert!(out.contains("**User (turn 10):**\n甲站禁止重跑"), "{out}");
+        assert!(out.contains("唯讀乙站\n"), "{out}");
+        assert!(out.contains("1 of them is from the user"), "{out}");
+        assert!(out.len() <= 4_000 + 600, "{}", out.len());
+    }
+
+    #[test]
+    fn only_what_a_tool_puts_in_is_not_from_the_user() {
+        for text in [
+            "<system-reminder>x</system-reminder>",
+            "<task-notification>\n<task-id>1</task-id>\n</task-notification>\n",
+            "<bash-stdout>x</bash-stdout><bash-stderr></bash-stderr>",
+            "<local-command-stdout>x</local-command-stdout>",
+            "<turn_aborted>\nx\n</turn_aborted>",
+            "[Request interrupted by user for tool use]",
+        ] {
+            assert!(is_put_in_by_a_tool(text), "{text}");
+        }
+        for text in [
+            "<request>Do not retry A</request>",
+            "<Button> does not close",
+            "<div>why is this empty?</div>",
+            "<bash-input>git push</bash-input>",
+            "<command-name>/loop</command-name><command-args>read only</command-args>",
+            "<system-reminder>x</system-reminder>\nDo not retry A",
+            "<system-reminders>x</system-reminders>",
+            "[Request interrupted by user] and do not retry A",
+            "Do not retry A",
+            "",
+        ] {
+            assert!(!is_put_in_by_a_tool(text), "{text}");
+        }
     }
 
     /// Whatever the lengths and the budget: a message is there, or in a range that is named.
