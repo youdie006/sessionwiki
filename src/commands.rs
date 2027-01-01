@@ -2266,6 +2266,8 @@ mod tests {
             "{header}"
         );
         assert!(out.len() <= 24_000 + 600, "{}", out.len());
+        // One short message does not take a quarter of the room from the head and the tail.
+        assert!(out.len() > 22_000, "{}", out.len());
     }
 
     #[test]
