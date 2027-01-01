@@ -131,7 +131,7 @@ fn tools_list() -> Value {
         {
             "name": "get_session_brief",
             "title": "Get a bounded briefing of one session",
-            "description": "Return a markdown briefing (head and tail) of one session by its short id from search or trace results. Tool calls appear as compact one-line summaries; bulk tool output is omitted. Read-only, local.",
+            "description": "Return a markdown briefing of one session by its short id from search or trace results: its head, its tail, and what the user said in between as far as there is room. What is left out is marked with its turns, and the header says how much of it is from the user; a later instruction there can change what the briefing says, so read it with `session_window` (`turn` takes the same numbers) or ask for more `max_chars`. Tool calls appear as compact one-line summaries; bulk tool output is omitted. Read-only, local.",
             "annotations": {"readOnlyHint": true},
             "inputSchema": {
                 "type": "object",
