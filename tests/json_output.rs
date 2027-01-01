@@ -325,6 +325,25 @@ fn brief_and_summarizer_redact_reparsed_source_while_show_stays_raw() {
         );
     }
 
+    for args in [
+        &["brief", "raw-brief", "--no-sync", "--user"][..],
+        &["brief", "raw-brief", "--no-sync", "--user", "--json"],
+    ] {
+        let user = run(args);
+        let errors = String::from_utf8_lossy(&user.stderr);
+        assert!(user.status.success(), "{errors}");
+        let user = String::from_utf8(user.stdout).unwrap();
+        assert!(!user.contains(secret), "leaked: {user}");
+        assert!(user.contains("rotate [redacted:openai]"), "{user}");
+        assert!(user.contains("turn 0, 2026-06-10 10:00"), "{user}");
+        assert!(!user.contains("body"), "not from the user: {user}");
+    }
+    // It is all that the user said, so there is no budget and no tool output.
+    for other in [&["--max-chars", "500"][..], &["--tools"]] {
+        let args = [&["brief", "raw-brief", "--no-sync", "--user"], other].concat();
+        assert!(!run(&args).status.success(), "{other:?}");
+    }
+
     let check_stdin =
         format!("if grep -Fq '{secret}'; then exit 9; else printf 'safe summary'; fi");
     let summarized = run(&["summarize", "raw-brief", "--cmd", &check_stdin, "--force"]);

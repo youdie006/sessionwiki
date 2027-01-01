@@ -8,6 +8,12 @@ semantic versioning once it reaches 1.0.
 
 ### Added
 
+- `brief <id> --user` lists only what the user said: every message in full and
+  in order, with its turn and its time, and with credentials redacted as in any
+  brief. It is for going through the requirements, approvals and corrections of
+  long sessions without the answers (#214, suggested by yuehsuan). The turns are
+  the places in `messages` of `show --json`, and what `session_window` takes, so
+  the answers around one can be read from there.
 - A briefing of a long session (`brief`, `recall`, `summarize` and the
   `get_session_brief` MCP tool) keeps what the user said in the part that it
   leaves out. It had only the head and the tail, so an instruction that took

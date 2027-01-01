@@ -196,6 +196,10 @@ enum Command {
         /// Append bounded tool output to the compact tool summaries
         #[arg(long)]
         tools: bool,
+        /// Only what the user said: every message in full and in order, with
+        /// its turn and its time, and nothing of the answers
+        #[arg(long, conflicts_with_all = ["max_chars", "tools"])]
+        user: bool,
         /// Emit a JSON object { id, tool, project, title, started, source,
         /// markdown } instead of raw markdown
         #[arg(long)]
@@ -425,9 +429,16 @@ fn main() {
             id,
             max_chars,
             tools,
+            user,
             json,
             no_sync,
-        } => commands::brief(&id, max_chars, tools, json, no_sync),
+        } => {
+            if user {
+                commands::brief_user(&id, json, no_sync)
+            } else {
+                commands::brief(&id, max_chars, tools, json, no_sync)
+            }
+        }
         Command::Tag { id, add, remove } => commands::tag(&id, &add, &remove),
         Command::Note { id, text } => commands::note(&id, text.as_deref()),
         Command::Related { id, limit, json } => commands::related(&id, limit, json),
